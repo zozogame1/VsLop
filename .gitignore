@@ -1,0 +1,16 @@
+build/
+cmake-build-*/
+.vscode/
+.idea/
+third_party/vlc_sdk/
+setup_vslop.ps1
+*.db
+*.db-journal
+*.o
+*.obj
+*.exe
+*.dll
+*.so
+*.dylib
+.DS_Store
+Thumbs.db
