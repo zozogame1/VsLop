@@ -44,6 +44,10 @@ public:
     void set_last_wrapped_shown_at(int64_t ts);
     bool should_auto_show_wrapped(int64_t now_ts);
 
+    void add_library_folder(const std::string& path);
+    void remove_library_folder(const std::string& path);
+    std::vector<std::string> get_library_folders();
+
 private:
     std::string get_setting(const std::string& key, const std::string& default_val);
     void set_setting(const std::string& key, const std::string& value);

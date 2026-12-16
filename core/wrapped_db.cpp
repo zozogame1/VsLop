@@ -40,6 +40,10 @@ bool WrappedDB::open(const std::string& db_path) {
         "  key TEXT PRIMARY KEY,"
         "  value TEXT NOT NULL"
         ");"
+        "CREATE TABLE IF NOT EXISTS library_folders ("
+        "  path TEXT PRIMARY KEY,"
+        "  added_at INTEGER NOT NULL"
+        ");"
         "CREATE INDEX IF NOT EXISTS idx_history_started ON play_history(started_at);";
 
     return sqlite3_exec(db_, schema, nullptr, nullptr, nullptr) == SQLITE_OK;
@@ -284,4 +288,37 @@ std::string WrappedDB::generate_wrapped_summary(int year) {
             << r.top_artists[i].plays << ")\n";
     }
     return out.str();
+}
+void WrappedDB::add_library_folder(const std::string& path) {
+    if (!db_ || path.empty()) return;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "INSERT OR IGNORE INTO library_folders (path, added_at) VALUES (?, ?);", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, path.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 2, static_cast<int64_t>(std::time(nullptr)));
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+void WrappedDB::remove_library_folder(const std::string& path) {
+    if (!db_ || path.empty()) return;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "DELETE FROM library_folders WHERE path = ?;", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, path.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+std::vector<std::string> WrappedDB::get_library_folders() {
+    std::vector<std::string> folders;
+    if (!db_) return folders;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT path FROM library_folders ORDER BY added_at ASC;", -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            folders.push_back(safe_col_text(stmt, 0));
+        }
+        sqlite3_finalize(stmt);
+    }
+    return folders;
 }
