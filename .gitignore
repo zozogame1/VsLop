@@ -14,3 +14,6 @@ setup_vslop.ps1
 *.dylib
 .DS_Store
 Thumbs.db
+build-xp/
+third_party/vlc_sdk_x86/
+third_party/yy_thunks/
