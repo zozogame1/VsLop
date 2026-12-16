@@ -1,18 +1,25 @@
 #include <wx/wx.h>
 #include <wx/filename.h>
+#include <wx/dir.h>
 #include <wx/dnd.h>
 #include <wx/dcbuffer.h>
+#include <wx/dcmemory.h>
 #include <wx/scrolwin.h>
 #include <wx/statline.h>
+#include <wx/listbox.h>
 #include <wx/image.h>
+#include <wx/bmpbndl.h>
+#include <wx/stdpaths.h>
 #include "vlc_backend.h"
 #include "codec_registry.h"
 #include "wrapped_db.h"
+#include "playlist.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <map>
 
 #ifdef __WXGTK__
@@ -21,10 +28,16 @@
 #endif
 
 enum {
-    ID_OPEN_DISC = 1001,
+    ID_OPEN_FOLDER = 1001,
+    ID_OPEN_DISC,
     ID_OPEN_URL,
     ID_PLAY_PAUSE,
     ID_STOP,
+    ID_PREV,
+    ID_NEXT,
+    ID_SHUFFLE,
+    ID_REPEAT,
+    ID_TOGGLE_PLAYLIST,
     ID_FULLSCREEN,
     ID_MUTE,
     ID_LOAD_SUB,
@@ -37,6 +50,196 @@ enum {
     ID_TIMER,
     ID_AUDIO_TRACK_BASE = 2000,
     ID_SUB_TRACK_BASE   = 3000
+};
+
+enum class MediaIcon {
+    Play, Pause, Stop, Prev, Next, Fullscreen, Playlist, Shuffle, Repeat, Volume, Mute
+};
+
+static wxString GetIconsDir() {
+    wxFileName exe(wxStandardPaths::Get().GetExecutablePath());
+    wxFileName dir(exe.GetPath(), "");
+    dir.AppendDir("assets");
+    dir.AppendDir("icons");
+    return dir.GetPath();
+}
+
+static const char* GetFallbackSvg(const std::string& name) {
+    if (name == "play")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><polygon points='6,4 20,12 6,20' fill='#2b303a'/></svg>";
+    if (name == "pause")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='5' y='4' width='5' height='16' rx='1' fill='#2b303a'/><rect x='14' y='4' width='5' height='16' rx='1' fill='#2b303a'/></svg>";
+    if (name == "stop")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='5' y='5' width='14' height='14' rx='1.5' fill='#2b303a'/></svg>";
+    if (name == "previous")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='4' y='5' width='3' height='14' fill='#2b303a'/><polygon points='19,5 8,12 19,19' fill='#2b303a'/></svg>";
+    if (name == "next")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><polygon points='5,5 16,12 5,19' fill='#2b303a'/><rect x='17' y='5' width='3' height='14' fill='#2b303a'/></svg>";
+    if (name == "fullscreen")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2b303a' stroke-width='2.2' stroke-linecap='round'><polyline points='4,9 4,4 9,4'/><polyline points='15,4 20,4 20,9'/><polyline points='20,15 20,20 15,20'/><polyline points='9,20 4,20 4,15'/></svg>";
+    if (name == "playlist")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2b303a' stroke-width='2.2' stroke-linecap='round'><line x1='4' y1='6' x2='20' y2='6'/><line x1='4' y1='12' x2='20' y2='12'/><line x1='4' y1='18' x2='14' y2='18'/></svg>";
+    if (name == "shuffle_on" || name == "shuffle_off")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2b303a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='16,3 21,3 21,8'/><line x1='4' y1='20' x2='21' y2='3'/><polyline points='21,16 21,21 16,21'/><line x1='15' y1='15' x2='21' y2='21'/><line x1='4' y1='4' x2='9' y2='9'/></svg>";
+    if (name == "repeat_one")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#e67814' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='17,1 21,5 17,9'/><path d='M3,11V9a4,4 0 0 1 4-4h14'/><polyline points='7,23 3,19 7,15'/><path d='M21,13v2a4,4 0 0 1-4,4H3'/><text x='12' y='15' text-anchor='middle' font-size='8' font-family='sans-serif' fill='#e67814' stroke='none'>1</text></svg>";
+    if (name == "repeat_all")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#1e78e1' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='17,1 21,5 17,9'/><path d='M3,11V9a4,4 0 0 1 4-4h14'/><polyline points='7,23 3,19 7,15'/><path d='M21,13v2a4,4 0 0 1-4,4H3'/></svg>";
+    if (name == "repeat_off")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2b303a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='17,1 21,5 17,9'/><path d='M3,11V9a4,4 0 0 1 4-4h14'/><polyline points='7,23 3,19 7,15'/><path d='M21,13v2a4,4 0 0 1-4,4H3'/></svg>";
+    if (name == "volume_muted")
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#c83232' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polygon points='3,9 7,9 12,5 12,19 7,15 3,15' fill='#2b303a' stroke='#2b303a'/><line x1='16' y1='9' x2='21' y2='15'/><line x1='21' y1='9' x2='16' y2='15'/></svg>";
+    return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2b303a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polygon points='3,9 7,9 12,5 12,19 7,15 3,15' fill='#2b303a'/><path d='M15.5,8.5a5,5 0 0 1 0,7'/><path d='M18.5,5.5a9,9 0 0 1 0,13'/></svg>";
+}
+
+static wxBitmapBundle LoadMediaIcon(const std::string& name) {
+    static const wxSize kIconSize(16, 16);
+    wxString dir = GetIconsDir();
+
+    wxFileName svg_fn(dir, wxString::FromUTF8((name + ".svg").c_str()));
+    if (svg_fn.FileExists()) {
+        wxLogNull no_log;
+        wxBitmapBundle bundle = wxBitmapBundle::FromSVGFile(svg_fn.GetFullPath(), kIconSize);
+        if (bundle.IsOk()) return bundle;
+    }
+
+    wxFileName png_fn(dir, wxString::FromUTF8((name + ".png").c_str()));
+    if (png_fn.FileExists()) {
+        wxLogNull no_log;
+        wxImage img;
+        if (img.LoadFile(png_fn.GetFullPath()) && img.IsOk()) {
+            if (img.GetWidth() != kIconSize.x || img.GetHeight() != kIconSize.y) {
+                img.Rescale(kIconSize.x, kIconSize.y, wxIMAGE_QUALITY_HIGH);
+            }
+            return wxBitmapBundle::FromBitmap(wxBitmap(img));
+        }
+    }
+
+    return wxBitmapBundle::FromSVG(GetFallbackSvg(name), kIconSize);
+}
+
+static wxBitmapBundle MakeMediaIcon(MediaIcon type, const wxColour& fg) {
+    bool active = (fg.Blue() > 150);
+    bool orange = (fg.Red() > 180 && fg.Green() > 90);
+    switch (type) {
+        case MediaIcon::Play:       return LoadMediaIcon("play");
+        case MediaIcon::Pause:      return LoadMediaIcon("pause");
+        case MediaIcon::Stop:       return LoadMediaIcon("stop");
+        case MediaIcon::Prev:       return LoadMediaIcon("previous");
+        case MediaIcon::Next:       return LoadMediaIcon("next");
+        case MediaIcon::Fullscreen: return LoadMediaIcon("fullscreen");
+        case MediaIcon::Playlist:   return LoadMediaIcon("playlist");
+        case MediaIcon::Shuffle:    return LoadMediaIcon(active ? "shuffle_on" : "shuffle_off");
+        case MediaIcon::Repeat:     return LoadMediaIcon(orange ? "repeat_one" : (active ? "repeat_all" : "repeat_off"));
+        case MediaIcon::Volume:     return LoadMediaIcon("volume_high");
+        case MediaIcon::Mute:       return LoadMediaIcon("volume_muted");
+    }
+    return LoadMediaIcon("play");
+}
+
+// Barre de progression / volume cliquable instantanement (remplace le wxSlider Windows)
+class SeekBar : public wxPanel {
+public:
+    SeekBar(wxWindow* parent, bool live_drag, const wxSize& size = wxSize(-1, 22))
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, size, wxFULL_REPAINT_ON_RESIZE), live_drag_(live_drag) {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetMinSize(size);
+        SetCursor(wxCursor(wxCURSOR_HAND));
+
+        Bind(wxEVT_PAINT, &SeekBar::OnPaint, this);
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+            Refresh(false);
+            e.Skip();
+        });
+        Bind(wxEVT_LEFT_DOWN, &SeekBar::OnLeftDown, this);
+        Bind(wxEVT_MOTION, &SeekBar::OnMotion, this);
+        Bind(wxEVT_LEFT_UP, &SeekBar::OnLeftUp, this);
+        Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) {
+            is_dragging_ = false;
+            Refresh();
+        });
+    }
+
+    void SetOnChange(std::function<void(double)> cb) { on_change_ = std::move(cb); }
+
+    void SetValue(double ratio) {
+        if (is_dragging_) return;
+        ratio = std::max(0.0, std::min(1.0, ratio));
+        if (std::abs(ratio - value_) > 0.0005) {
+            value_ = ratio;
+            Refresh();
+        }
+    }
+
+    double GetValue() const { return value_; }
+    bool IsDragging() const { return is_dragging_; }
+
+private:
+    static const int kPad = 8;
+
+    void UpdateFromX(int x, bool notify) {
+        int w = GetClientSize().x - kPad * 2;
+        if (w <= 1) return;
+        double r = static_cast<double>(x - kPad) / static_cast<double>(w);
+        value_ = std::max(0.0, std::min(1.0, r));
+        Refresh();
+        if (notify && on_change_) on_change_(value_);
+    }
+
+    void OnLeftDown(wxMouseEvent& e) {
+        is_dragging_ = true;
+        if (!HasCapture()) CaptureMouse();
+        UpdateFromX(e.GetX(), true);
+    }
+
+    void OnMotion(wxMouseEvent& e) {
+        if (!is_dragging_) return;
+        UpdateFromX(e.GetX(), live_drag_);
+    }
+
+    void OnLeftUp(wxMouseEvent& e) {
+        if (!is_dragging_) return;
+        is_dragging_ = false;
+        if (HasCapture()) ReleaseMouse();
+        UpdateFromX(e.GetX(), true);
+    }
+
+    void OnPaint(wxPaintEvent&) {
+        wxAutoBufferedPaintDC dc(this);
+        wxSize sz = GetClientSize();
+        dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+        dc.Clear();
+
+        int track_x = kPad;
+        int track_w = std::max(1, sz.x - kPad * 2);
+        int track_h = 6;
+        int track_y = (sz.y - track_h) / 2;
+
+        // Rail de fond
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.SetBrush(wxBrush(wxColour(185, 190, 200)));
+        dc.DrawRoundedRectangle(track_x, track_y, track_w, track_h, 3);
+
+        // Partie remplie
+        int fill_w = static_cast<int>(track_w * value_ + 0.5);
+        if (fill_w > 0) {
+            dc.SetBrush(wxBrush(wxColour(30, 120, 225)));
+            dc.DrawRoundedRectangle(track_x, track_y, fill_w, track_h, 3);
+        }
+
+        // Curseur rond
+        int r = is_dragging_ ? 7 : 6;
+        int knob_x = std::max(r + 1, std::min(sz.x - r - 1, track_x + fill_w));
+        int knob_y = sz.y / 2;
+        dc.SetPen(wxPen(wxColour(25, 95, 185), 1));
+        dc.SetBrush(wxBrush(wxColour(248, 250, 255)));
+        dc.DrawCircle(knob_x, knob_y, r);
+    }
+
+    double value_ = 0.0;
+    bool is_dragging_ = false;
+    bool live_drag_ = false;
+    std::function<void(double)> on_change_;
 };
 
 static std::string current_os_name() {
@@ -73,16 +276,29 @@ static wxString format_minutes(double mins) {
     return wxString::FromUTF8(buf);
 }
 
-static bool is_known_audio_ext(const wxString& ext_in) {
+static std::string to_lower_ext(const wxString& ext_in) {
     std::string ext = ext_in.ToStdString();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext;
+}
+
+static bool is_known_audio_ext(const wxString& ext_in) {
+    std::string ext = to_lower_ext(ext_in);
     static const char* kAudioExts[] = {
         "mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "wma", "aiff", "aif", "ape", "mpc", "mid", "midi"
     };
-    for (const char* e : kAudioExts) {
-        if (ext == e) return true;
-    }
+    for (const char* e : kAudioExts) if (ext == e) return true;
+    return false;
+}
+
+static bool is_known_media_ext(const wxString& ext_in) {
+    if (is_known_audio_ext(ext_in)) return true;
+    std::string ext = to_lower_ext(ext_in);
+    static const char* kVideoExts[] = {
+        "mp4", "mkv", "avi", "webm", "mov", "wmv", "flv", "ts", "m4v", "mpg", "mpeg", "3gp", "vob"
+    };
+    for (const char* e : kVideoExts) if (ext == e) return true;
     return false;
 }
 
@@ -133,7 +349,6 @@ static wxString find_folder_artwork(const wxString& media_path) {
     return "";
 }
 
-// Panneau affichant la pochette d'album (ou un disque stylise) et les infos du morceau
 class ArtworkPanel : public wxPanel {
 public:
     explicit ArtworkPanel(wxWindow* parent) : wxPanel(parent) {
@@ -195,7 +410,6 @@ private:
         const int pad = 28;
         int avail_w = std::max(60, sz.x - pad * 2);
         int avail_h = std::max(60, sz.y - text_area_h - pad * 2);
-
         int art_bottom = pad + avail_h;
 
         if (has_image_ && image_.IsOk()) {
@@ -270,7 +484,6 @@ private:
     wxString album_;
 };
 
-// Fenetre Wrapped interactive avec choix de periode et frequence d'auto-affichage
 class WrappedDialog : public wxDialog {
 public:
     WrappedDialog(wxWindow* parent, WrappedDB& db, int default_days, bool auto_triggered)
@@ -281,7 +494,6 @@ public:
           db_(db) {
         auto* root = new wxBoxSizer(wxVERTICAL);
 
-        // Barre de controles : periode + frequence automatique
         auto* top = new wxBoxSizer(wxHORIZONTAL);
         top->Add(new wxStaticText(this, wxID_ANY, wxString::FromUTF8(u8"P\u00E9riode :")),
                  0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
@@ -335,30 +547,17 @@ private:
         if (days > 30 && days <= 365) return 2;
         return 3;
     }
-
     static int period_index_to_days(int idx) {
-        switch (idx) {
-            case 0: return 7;
-            case 1: return 30;
-            case 2: return 365;
-            default: return 0;
-        }
+        switch (idx) { case 0: return 7; case 1: return 30; case 2: return 365; default: return 0; }
     }
-
     static int days_to_freq_index(int days) {
         if (days <= 0) return 0;
         if (days <= 7) return 1;
         if (days <= 30) return 2;
         return 3;
     }
-
     static int freq_index_to_days(int idx) {
-        switch (idx) {
-            case 1: return 7;
-            case 2: return 30;
-            case 3: return 365;
-            default: return 0;
-        }
+        switch (idx) { case 1: return 7; case 2: return 30; case 3: return 365; default: return 0; }
     }
 
     void AddSectionTitle(wxBoxSizer* sizer, const wxString& text) {
@@ -404,7 +603,7 @@ private:
 
             wxString metric = format_minutes(e.minutes) + wxString::FromUTF8(u8" (")
                             + wxString::Format("%d", e.plays)
-                            + wxString::FromUTF8(e.plays > 1 ? u8" \u00E9c.)" : u8" \u00E9c.)");
+                            + wxString::FromUTF8(u8" \u00E9c.)");
             auto* val_lbl = new wxStaticText(scroll_, wxID_ANY, metric, wxDefaultPosition, wxSize(120, -1));
             row->Add(val_lbl, 0, wxALIGN_CENTER_VERTICAL);
 
@@ -420,7 +619,6 @@ private:
         wxString label = period_choice_->GetStringSelection();
         WrappedReport r = db_.get_wrapped_report(days, std::string(label.ToUTF8().data()));
 
-        // Resume global
         auto* stats_box = new wxStaticBoxSizer(wxHORIZONTAL, scroll_, wxString::FromUTF8(u8"R\u00E9sum\u00E9"));
         auto* grid = new wxGridSizer(1, 4, 8, 8);
         auto add_stat = [&](const wxString& value, const wxString& caption) {
@@ -435,7 +633,7 @@ private:
             grid->Add(col, 1, wxALIGN_CENTER);
         };
         add_stat(format_minutes(r.total_minutes), wxString::FromUTF8(u8"Temps d'\u00E9coute"));
-        add_stat(wxString::Format("%d", r.total_plays), wxString::FromUTF8(u8"Lectures"));
+        add_stat(wxString::Format("%d", r.total_plays), "Lectures");
         add_stat(wxString::Format("%d", r.unique_tracks), "Titres uniques");
         add_stat(wxString::Format("%d", r.unique_artists), "Artistes uniques");
         stats_box->Add(grid, 1, wxEXPAND | wxALL, 8);
@@ -443,13 +641,10 @@ private:
 
         AddSectionTitle(sizer, "Top Artistes");
         AddBarList(sizer, r.top_artists, false);
-
         AddSectionTitle(sizer, "Top Titres");
         AddBarList(sizer, r.top_tracks, true);
-
         AddSectionTitle(sizer, wxString::FromUTF8(u8"Par syst\u00E8me (OS)"));
         AddBarList(sizer, r.top_platforms, false);
-
         AddSectionTitle(sizer, "Par source (local, CD, DVD, flux)");
         AddBarList(sizer, r.top_sources, false);
 
@@ -479,7 +674,7 @@ class VsLopFrame : public wxFrame {
 public:
     VsLopFrame()
         : wxFrame(nullptr, wxID_ANY, wxString::FromUTF8(u8"VsLop \u2014 Tier 1"),
-                  wxDefaultPosition, wxSize(980, 640)),
+                  wxDefaultPosition, wxSize(1040, 660)),
           timer_(this, ID_TIMER) {
         db_.open("vslop_wrapped.db");
         BuildMenus();
@@ -490,7 +685,7 @@ public:
         Bind(wxEVT_MENU_OPEN, &VsLopFrame::OnMenuOpen, this);
         Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) {
             timer_.Stop();
-            FlushCurrentPlay();
+            FlushCurrentPlay(false);
             e.Skip();
         });
 
@@ -499,30 +694,67 @@ public:
         timer_.Start(250);
     }
 
-    void OpenLocalPath(const wxString& path) {
-        wxFileName fn(path);
-        auto check = check_format_support(fn.GetExt().ToStdString(), VSLOP_TIER);
-        if (!check.supported) {
-            wxMessageBox(wxString::FromUTF8(check.message.c_str()), "Format incompatible", wxOK | wxICON_WARNING, this);
+    void OpenDroppedPaths(const wxArrayString& paths) {
+        if (paths.IsEmpty()) return;
+        if (paths.GetCount() == 1 && wxDirExists(paths[0])) {
+            OpenFolder(paths[0]);
             return;
         }
-        FlushCurrentPlay();
-        ResetMediaVisuals(path, fn.GetName(), is_known_audio_ext(fn.GetExt()));
-        current_uri_ = std::string(path.ToUTF8().data());
-        current_source_ = "local";
-        if (backend_.open_file(current_uri_)) {
-            backend_.play();
-            backend_.set_volume(vol_slider_->GetValue());
-            SetTitle(wxString::FromUTF8(u8"VsLop \u2014 ") + fn.GetFullName());
+        playlist_.clear();
+        for (size_t i = 0; i < paths.GetCount(); ++i) {
+            if (wxDirExists(paths[i])) {
+                AddFolderToPlaylist(paths[i]);
+            } else {
+                wxFileName fn(paths[i]);
+                playlist_.add_item(std::string(paths[i].ToUTF8().data()),
+                                   std::string(fn.GetFullName().ToUTF8().data()));
+            }
         }
+        RefreshPlaylistUI();
+        if (playlist_.size() > 1) ShowPlaylistPanel(true);
+        if (playlist_.select(0)) PlayCurrentPlaylistItem();
+    }
+
+    void OpenFolder(const wxString& dir_path) {
+        playlist_.clear();
+        AddFolderToPlaylist(dir_path);
+        RefreshPlaylistUI();
+        if (playlist_.empty()) {
+            wxMessageBox(wxString::FromUTF8(u8"Aucun fichier multim\u00E9dia trouv\u00E9 dans ce dossier."),
+                         "Dossier vide", wxOK | wxICON_INFORMATION, this);
+            return;
+        }
+        ShowPlaylistPanel(true);
+        if (playlist_.select(0)) PlayCurrentPlaylistItem();
     }
 
 private:
+    void AddFolderToPlaylist(const wxString& dir_path) {
+        wxArrayString files;
+        wxDir::GetAllFiles(dir_path, &files);
+        files.Sort();
+        for (size_t i = 0; i < files.GetCount(); ++i) {
+            wxFileName fn(files[i]);
+            if (is_known_media_ext(fn.GetExt())) {
+                playlist_.add_item(std::string(files[i].ToUTF8().data()),
+                                   std::string(fn.GetFullName().ToUTF8().data()));
+            }
+        }
+    }
+
+    wxButton* MakeIconButton(wxWindow* parent, MediaIcon icon, const wxString& tooltip, const wxColour& fg = wxColour(38, 42, 50)) {
+        auto* btn = new wxButton(parent, wxID_ANY, "", wxDefaultPosition, wxSize(36, 28), wxBU_EXACTFIT);
+        btn->SetBitmap(MakeMediaIcon(icon, fg));
+        btn->SetToolTip(tooltip);
+        return btn;
+    }
+
     void BuildMenus() {
         auto* mbar = new wxMenuBar();
 
         auto* m_media = new wxMenu();
-        m_media->Append(wxID_OPEN, wxString::FromUTF8(u8"Ouvrir un fichier...\tCtrl+O"));
+        m_media->Append(wxID_OPEN, wxString::FromUTF8(u8"Ouvrir un ou plusieurs fichiers...\tCtrl+O"));
+        m_media->Append(ID_OPEN_FOLDER, wxString::FromUTF8(u8"Ouvrir un dossier...\tCtrl+Shift+O"));
         m_media->Append(ID_OPEN_DISC, wxString::FromUTF8(u8"Ouvrir un disque (CD / DVD)...\tCtrl+D"));
         m_media->Append(ID_OPEN_URL, wxString::FromUTF8(u8"Ouvrir un flux r\u00E9seau...\tCtrl+N"));
         m_media->AppendSeparator();
@@ -532,6 +764,12 @@ private:
         auto* m_play = new wxMenu();
         m_play->Append(ID_PLAY_PAUSE, wxString::FromUTF8(u8"Lecture / Pause\tSpace"));
         m_play->Append(ID_STOP, wxString::FromUTF8(u8"Stop\tS"));
+        m_play->Append(ID_PREV, wxString::FromUTF8(u8"Piste pr\u00E9c\u00E9dente\tP"));
+        m_play->Append(ID_NEXT, wxString::FromUTF8(u8"Piste suivante\tN"));
+        m_play->AppendSeparator();
+        m_play->Append(ID_SHUFFLE, wxString::FromUTF8(u8"Lecture al\u00E9atoire\tR"));
+        m_play->Append(ID_REPEAT, wxString::FromUTF8(u8"Changer le mode boucle\tL"));
+        m_play->Append(ID_TOGGLE_PLAYLIST, wxString::FromUTF8(u8"Afficher / masquer la playlist\tCtrl+L"));
         auto* m_rate = new wxMenu();
         m_rate->Append(ID_RATE_05, "0.5x");
         m_rate->Append(ID_RATE_10, "1.0x (Normal)");
@@ -564,11 +802,17 @@ private:
         SetMenuBar(mbar);
 
         Bind(wxEVT_MENU, &VsLopFrame::OnOpenFile, this, wxID_OPEN);
+        Bind(wxEVT_MENU, &VsLopFrame::OnOpenFolder, this, ID_OPEN_FOLDER);
         Bind(wxEVT_MENU, &VsLopFrame::OnOpenDisc, this, ID_OPEN_DISC);
         Bind(wxEVT_MENU, &VsLopFrame::OnOpenUrl, this, ID_OPEN_URL);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { TogglePlayPause(); }, ID_PLAY_PAUSE);
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { FlushCurrentPlay(); backend_.stop(); }, ID_STOP);
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { StopPlayback(); }, ID_STOP);
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { PlayPrevious(); }, ID_PREV);
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { PlayNext(false); }, ID_NEXT);
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { ToggleShuffle(); }, ID_SHUFFLE);
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { CycleRepeat(); }, ID_REPEAT);
+        Bind(wxEVT_MENU, [this](wxCommandEvent&) { ShowPlaylistPanel(!playlist_panel_->IsShown()); }, ID_TOGGLE_PLAYLIST);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { ToggleFullscreen(); }, ID_FULLSCREEN);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { ToggleMute(); }, ID_MUTE);
         Bind(wxEVT_MENU, &VsLopFrame::OnLoadSub, this, ID_LOAD_SUB);
@@ -594,6 +838,9 @@ private:
     void BuildUI() {
         auto* root = new wxBoxSizer(wxVERTICAL);
 
+        // Zone centrale : [Video / Pochette] + [Panneau Playlist a droite]
+        auto* center_row = new wxBoxSizer(wxHORIZONTAL);
+
         stage_sizer_ = new wxBoxSizer(wxVERTICAL);
         video_panel_ = new wxPanel(this);
         video_panel_->SetBackgroundColour(*wxBLACK);
@@ -605,60 +852,116 @@ private:
 
         stage_sizer_->Add(video_panel_, 1, wxEXPAND);
         stage_sizer_->Add(artwork_panel_, 1, wxEXPAND);
-        root->Add(stage_sizer_, 1, wxEXPAND);
+        center_row->Add(stage_sizer_, 1, wxEXPAND);
 
+        // Panneau Playlist lateral
+        playlist_panel_ = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(280, -1));
+        playlist_panel_->SetMinSize(wxSize(240, -1));
+        auto* pl_sizer = new wxBoxSizer(wxVERTICAL);
+
+        auto* pl_head = new wxBoxSizer(wxHORIZONTAL);
+        playlist_title_ = new wxStaticText(playlist_panel_, wxID_ANY, "Playlist (0)");
+        wxFont pf = playlist_title_->GetFont();
+        pf.SetWeight(wxFONTWEIGHT_BOLD);
+        playlist_title_->SetFont(pf);
+        auto* btn_add_folder = new wxButton(playlist_panel_, wxID_ANY, "+ Dossier", wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+        pl_head->Add(playlist_title_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+        pl_head->Add(btn_add_folder, 0, wxALL, 4);
+        pl_sizer->Add(pl_head, 0, wxEXPAND);
+
+        playlist_box_ = new wxListBox(playlist_panel_, wxID_ANY);
+        pl_sizer->Add(playlist_box_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+        playlist_panel_->SetSizer(pl_sizer);
+        playlist_panel_->Hide();
+        center_row->Add(playlist_panel_, 0, wxEXPAND);
+
+        btn_add_folder->Bind(wxEVT_BUTTON, &VsLopFrame::OnOpenFolder, this);
+        playlist_box_->Bind(wxEVT_LISTBOX_DCLICK, [this](wxCommandEvent&) {
+            int sel = playlist_box_->GetSelection();
+            if (sel != wxNOT_FOUND && playlist_.select(static_cast<size_t>(sel))) {
+                PlayCurrentPlaylistItem();
+            }
+        });
+
+        root->Add(center_row, 1, wxEXPAND);
+
+        // Barre de controles en bas (style VLC)
         controls_panel_ = new wxPanel(this);
         auto* ctrl_root = new wxBoxSizer(wxVERTICAL);
 
+        // Ligne 1 : Barre de lecture cliquable instantanement + chrono
         auto* seek_row = new wxBoxSizer(wxHORIZONTAL);
-        time_label_ = new wxStaticText(controls_panel_, wxID_ANY, "00:00 / 00:00");
-        seek_slider_ = new wxSlider(controls_panel_, wxID_ANY, 0, 0, 1000);
-        seek_row->Add(seek_slider_, 1, wxEXPAND | wxLEFT | wxRIGHT, 8);
-        seek_row->Add(time_label_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+        pos_label_ = new wxStaticText(controls_panel_, wxID_ANY, "00:00");
+        seek_bar_  = new SeekBar(controls_panel_, false, wxSize(-1, 22));
+        dur_label_ = new wxStaticText(controls_panel_, wxID_ANY, "00:00");
+        seek_row->Add(pos_label_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 10);
+        seek_row->Add(seek_bar_, 1, wxEXPAND | wxLEFT | wxRIGHT, 6);
+        seek_row->Add(dur_label_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
         ctrl_root->Add(seek_row, 0, wxEXPAND | wxTOP, 4);
 
+        // Ligne 2 : Boutons VLC en bas a gauche + Volume & Wrapped a droite
         auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
-        auto* btn_play = new wxButton(controls_panel_, wxID_ANY, "Play / Pause");
-        auto* btn_stop = new wxButton(controls_panel_, wxID_ANY, "Stop");
-        auto* btn_fs   = new wxButton(controls_panel_, wxID_ANY, wxString::FromUTF8(u8"Plein \u00E9cran"));
-        btn_mute_      = new wxButton(controls_panel_, wxID_ANY, "Son");
-        vol_slider_    = new wxSlider(controls_panel_, wxID_ANY, 80, 0, 100, wxDefaultPosition, wxSize(120, -1));
-        auto* btn_wrap = new wxButton(controls_panel_, wxID_ANY, "Wrapped");
+        btn_play_     = MakeIconButton(controls_panel_, MediaIcon::Play, "Lecture / Pause (Espace)");
+        auto* btn_prv = MakeIconButton(controls_panel_, MediaIcon::Prev, wxString::FromUTF8(u8"Piste pr\u00E9c\u00E9dente (P)"));
+        auto* btn_stp = MakeIconButton(controls_panel_, MediaIcon::Stop, "Stop (S)");
+        auto* btn_nxt = MakeIconButton(controls_panel_, MediaIcon::Next, "Piste suivante (N)");
+        auto* btn_fs  = MakeIconButton(controls_panel_, MediaIcon::Fullscreen, wxString::FromUTF8(u8"Plein \u00E9cran (F11)"));
+        btn_playlist_ = MakeIconButton(controls_panel_, MediaIcon::Playlist, "Afficher / masquer la playlist (Ctrl+L)");
+        btn_shuffle_  = MakeIconButton(controls_panel_, MediaIcon::Shuffle, wxString::FromUTF8(u8"Al\u00E9atoire : D\u00E9sactiv\u00E9 (R)"));
+        btn_repeat_   = MakeIconButton(controls_panel_, MediaIcon::Repeat, wxString::FromUTF8(u8"Boucle : D\u00E9sactiv\u00E9e (L)"));
 
-        btn_row->Add(btn_play, 0, wxALL, 4);
-        btn_row->Add(btn_stop, 0, wxALL, 4);
-        btn_row->Add(btn_fs, 0, wxALL, 4);
+        btn_mute_     = MakeIconButton(controls_panel_, MediaIcon::Volume, "Muet (M)");
+        vol_bar_      = new SeekBar(controls_panel_, true, wxSize(110, 22));
+        vol_bar_->SetValue(0.8);
+        vol_label_    = new wxStaticText(controls_panel_, wxID_ANY, "80%", wxDefaultPosition, wxSize(34, -1));
+        auto* btn_wrp = new wxButton(controls_panel_, wxID_ANY, "Wrapped");
+
+        btn_row->Add(btn_play_, 0, wxALL, 3);
+        btn_row->AddSpacer(4);
+        btn_row->Add(btn_prv, 0, wxALL, 3);
+        btn_row->Add(btn_stp, 0, wxALL, 3);
+        btn_row->Add(btn_nxt, 0, wxALL, 3);
+        btn_row->AddSpacer(8);
+        btn_row->Add(btn_fs, 0, wxALL, 3);
+        btn_row->Add(btn_playlist_, 0, wxALL, 3);
+        btn_row->Add(btn_shuffle_, 0, wxALL, 3);
+        btn_row->Add(btn_repeat_, 0, wxALL, 3);
+
         btn_row->AddStretchSpacer();
-        btn_row->Add(btn_mute_, 0, wxALL, 4);
-        btn_row->Add(vol_slider_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-        btn_row->Add(btn_wrap, 0, wxALL, 4);
-        ctrl_root->Add(btn_row, 0, wxEXPAND | wxBOTTOM, 4);
+        btn_row->Add(btn_mute_, 0, wxALL, 3);
+        btn_row->Add(vol_bar_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 2);
+        btn_row->Add(vol_label_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+        btn_row->Add(btn_wrp, 0, wxALL, 3);
 
+        ctrl_root->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
         controls_panel_->SetSizer(ctrl_root);
         root->Add(controls_panel_, 0, wxEXPAND);
         SetSizer(root);
 
-        btn_play->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { TogglePlayPause(); });
-        btn_stop->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { FlushCurrentPlay(); backend_.stop(); });
+        btn_play_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { TogglePlayPause(); });
+        btn_prv->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { PlayPrevious(); });
+        btn_stp->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { StopPlayback(); });
+        btn_nxt->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { PlayNext(false); });
         btn_fs->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToggleFullscreen(); });
+        btn_playlist_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ShowPlaylistPanel(!playlist_panel_->IsShown()); });
+        btn_shuffle_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToggleShuffle(); });
+        btn_repeat_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { CycleRepeat(); });
         btn_mute_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToggleMute(); });
-        btn_wrap->Bind(wxEVT_BUTTON, &VsLopFrame::OnShowWrapped, this);
+        btn_wrp->Bind(wxEVT_BUTTON, &VsLopFrame::OnShowWrapped, this);
 
-        vol_slider_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
-            backend_.set_volume(vol_slider_->GetValue());
-        });
-
-        seek_slider_->Bind(wxEVT_SCROLL_THUMBTRACK, [this](wxScrollEvent&) { is_seeking_ = true; });
-        seek_slider_->Bind(wxEVT_SCROLL_THUMBRELEASE, [this](wxScrollEvent&) {
+        seek_bar_->SetOnChange([this](double ratio) {
             int64_t dur = backend_.get_duration_ms();
-            if (dur > 0) backend_.seek_ms((dur * seek_slider_->GetValue()) / 1000);
-            is_seeking_ = false;
-        });
-        seek_slider_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
-            if (!is_seeking_) {
-                int64_t dur = backend_.get_duration_ms();
-                if (dur > 0) backend_.seek_ms((dur * seek_slider_->GetValue()) / 1000);
+            if (dur > 0) {
+                int64_t target = static_cast<int64_t>(dur * ratio);
+                backend_.seek_ms(target);
+                pos_label_->SetLabel(format_ms(target));
             }
+        });
+
+        vol_bar_->SetOnChange([this](double ratio) {
+            int pct = static_cast<int>(ratio * 100.0 + 0.5);
+            backend_.set_volume(pct);
+            vol_label_->SetLabel(wxString::Format("%d%%", pct));
         });
     }
 
@@ -678,12 +981,103 @@ private:
         backend_.set_volume(80);
     }
 
+    void ShowPlaylistPanel(bool show) {
+        playlist_panel_->Show(show);
+        btn_playlist_->SetBitmap(MakeMediaIcon(MediaIcon::Playlist,
+            show ? wxColour(30, 120, 225) : wxColour(38, 42, 50)));
+        Layout();
+    }
+
+    void RefreshPlaylistUI() {
+        playlist_box_->Clear();
+        for (const auto& item : playlist_.items()) {
+            playlist_box_->Append(wxString::FromUTF8(item.display_name.c_str()));
+        }
+        playlist_title_->SetLabel(wxString::Format("Playlist (%zu)", playlist_.size()));
+        if (playlist_.current_index() >= 0 &&
+            static_cast<unsigned int>(playlist_.current_index()) < playlist_box_->GetCount()) {
+            playlist_box_->SetSelection(playlist_.current_index());
+        }
+    }
+
+    void PlayCurrentPlaylistItem() {
+        const PlaylistItem* item = playlist_.current_item();
+        if (!item) return;
+
+        wxString wx_path = wxString::FromUTF8(item->path.c_str());
+        wxFileName fn(wx_path);
+        auto check = check_format_support(fn.GetExt().ToStdString(), VSLOP_TIER);
+        if (!check.supported) {
+            wxMessageBox(wxString::FromUTF8(check.message.c_str()), "Format incompatible", wxOK | wxICON_WARNING, this);
+            return;
+        }
+
+        FlushCurrentPlay(false);
+        ResetMediaVisuals(wx_path, fn.GetName(), is_known_audio_ext(fn.GetExt()));
+        current_uri_ = item->path;
+        current_source_ = "local";
+
+        if (playlist_.current_index() >= 0 &&
+            static_cast<unsigned int>(playlist_.current_index()) < playlist_box_->GetCount()) {
+            playlist_box_->SetSelection(playlist_.current_index());
+        }
+
+        if (backend_.open_file(current_uri_)) {
+            backend_.play();
+            int pct = static_cast<int>(vol_bar_->GetValue() * 100.0 + 0.5);
+            backend_.set_volume(pct);
+            SetTitle(wxString::FromUTF8(u8"VsLop \u2014 ") + fn.GetFullName());
+        }
+    }
+
+    void PlayNext(bool auto_advance) {
+        if (playlist_.next(auto_advance)) {
+            PlayCurrentPlaylistItem();
+        }
+    }
+
+    void PlayPrevious() {
+        // Si on est a plus de 3 secondes du debut, revient au debut de la piste (comme VLC)
+        if (backend_.get_position_ms() > 3000) {
+            backend_.seek_ms(0);
+            return;
+        }
+        if (playlist_.previous()) {
+            PlayCurrentPlaylistItem();
+        }
+    }
+
+    void ToggleShuffle() {
+        bool next = !playlist_.is_shuffle();
+        playlist_.set_shuffle(next);
+        btn_shuffle_->SetBitmap(MakeMediaIcon(MediaIcon::Shuffle,
+            next ? wxColour(30, 120, 225) : wxColour(38, 42, 50)));
+        btn_shuffle_->SetToolTip(wxString::FromUTF8(next
+            ? u8"Al\u00E9atoire : Activ\u00E9 (R)"
+            : u8"Al\u00E9atoire : D\u00E9sactiv\u00E9 (R)"));
+    }
+
+    void CycleRepeat() {
+        RepeatMode m = playlist_.cycle_repeat();
+        if (m == RepeatMode::None) {
+            btn_repeat_->SetBitmap(MakeMediaIcon(MediaIcon::Repeat, wxColour(38, 42, 50)));
+            btn_repeat_->SetToolTip(wxString::FromUTF8(u8"Boucle : D\u00E9sactiv\u00E9e (L)"));
+        } else if (m == RepeatMode::All) {
+            btn_repeat_->SetBitmap(MakeMediaIcon(MediaIcon::Repeat, wxColour(30, 120, 225)));
+            btn_repeat_->SetToolTip("Boucle : Toute la playlist (L)");
+        } else {
+            btn_repeat_->SetBitmap(MakeMediaIcon(MediaIcon::Repeat, wxColour(230, 120, 20)));
+            btn_repeat_->SetToolTip("Boucle : Piste actuelle (L)");
+        }
+    }
+
     void ResetMediaVisuals(const wxString& local_path, const wxString& fallback_title, bool assume_audio) {
         current_local_path_ = local_path;
         fallback_title_ = fallback_title;
         is_audio_hint_ = assume_audio;
         tried_folder_art_ = false;
         last_artwork_url_.clear();
+        last_known_pos_ms_ = 0;
         opened_at_ms_ = wxGetLocalTimeMillis().GetValue();
 
         artwork_panel_->Clear();
@@ -700,28 +1094,49 @@ private:
     }
 
     void TogglePlayPause() {
+        if (current_uri_.empty() && !playlist_.empty()) {
+            if (playlist_.current_index() < 0) playlist_.select(0);
+            PlayCurrentPlaylistItem();
+            return;
+        }
         if (backend_.is_playing()) backend_.pause();
         else backend_.play();
+    }
+
+    void StopPlayback() {
+        FlushCurrentPlay(false);
+        backend_.stop();
+        seek_bar_->SetValue(0.0);
+        pos_label_->SetLabel("00:00");
     }
 
     void ToggleMute() {
         bool next = !backend_.is_muted();
         backend_.set_mute(next);
-        btn_mute_->SetLabel(next ? "Muet" : "Son");
+        btn_mute_->SetBitmap(MakeMediaIcon(next ? MediaIcon::Mute : MediaIcon::Volume, wxColour(38, 42, 50)));
     }
 
     void ToggleFullscreen() {
         bool fs = !IsFullScreen();
         ShowFullScreen(fs, wxFULLSCREEN_ALL);
         controls_panel_->Show(!fs);
+        if (fs) {
+            playlist_was_shown_ = playlist_panel_->IsShown();
+            playlist_panel_->Hide();
+        } else if (playlist_was_shown_) {
+            playlist_panel_->Show();
+        }
         Layout();
     }
 
-    void FlushCurrentPlay() {
+    void FlushCurrentPlay(bool reached_end) {
         if (current_uri_.empty()) return;
-        int64_t listened = backend_.get_position_ms();
+        int64_t pos = backend_.get_position_ms();
+        int64_t dur = backend_.get_duration_ms();
+        int64_t listened = reached_end ? std::max(last_known_pos_ms_, dur) : std::max(pos, last_known_pos_ms_);
         db_.log_play(current_uri_, current_source_, backend_.get_metadata(), listened, current_os_name());
         current_uri_.clear();
+        last_known_pos_ms_ = 0;
     }
 
     void ShowWrappedDialog(bool auto_triggered) {
@@ -744,7 +1159,6 @@ private:
             wxString::FromUTF8(meta.artist.c_str()),
             wxString::FromUTF8(meta.album.c_str()));
 
-        // Charge la pochette des que libvlc l'a extraite
         if (!meta.artwork_url.empty() && meta.artwork_url != last_artwork_url_) {
             last_artwork_url_ = meta.artwork_url;
             std::string local_art = file_uri_to_local_path(meta.artwork_url);
@@ -754,8 +1168,6 @@ private:
         }
 
         int64_t elapsed = wxGetLocalTimeMillis().GetValue() - opened_at_ms_;
-
-        // Repli : cherche cover.jpg / folder.jpg dans le dossier si aucune pochette embarquee
         if (!artwork_panel_->HasArtwork() && !tried_folder_art_ && elapsed >= 450 && !current_local_path_.IsEmpty()) {
             tried_folder_art_ = true;
             wxString folder_art = find_folder_artwork(current_local_path_);
@@ -771,16 +1183,30 @@ private:
     }
 
     void OnTimer(wxTimerEvent&) {
+        bool playing = backend_.is_playing();
+        if (playing != last_playing_state_) {
+            last_playing_state_ = playing;
+            btn_play_->SetBitmap(MakeMediaIcon(playing ? MediaIcon::Pause : MediaIcon::Play, wxColour(38, 42, 50)));
+        }
+
         int64_t pos = backend_.get_position_ms();
         int64_t dur = backend_.get_duration_ms();
-        time_label_->SetLabel(format_ms(pos) + " / " + format_ms(dur));
-        if (!is_seeking_ && dur > 0) {
-            seek_slider_->SetValue(static_cast<int>((pos * 1000) / dur));
+        if (pos > 0) last_known_pos_ms_ = pos;
+
+        if (!seek_bar_->IsDragging()) {
+            pos_label_->SetLabel(format_ms(pos));
+            dur_label_->SetLabel(format_ms(dur));
+            if (dur > 0) seek_bar_->SetValue(static_cast<double>(pos) / static_cast<double>(dur));
         }
 
         UpdateArtworkAndMode();
 
-        // Verification periodique du Wrapped auto (3s apres ouverture, puis toutes les 60s)
+        // Passage automatique a la piste suivante a la fin du morceau
+        if (!current_uri_.empty() && backend_.is_ended()) {
+            FlushCurrentPlay(true);
+            PlayNext(true);
+        }
+
         ++tick_count_;
         if (!wrapped_dialog_open_ && (tick_count_ == 12 || (tick_count_ > 12 && tick_count_ % 240 == 0))) {
             int64_t now = static_cast<int64_t>(std::time(nullptr));
@@ -823,9 +1249,22 @@ private:
     }
 
     void OnOpenFile(wxCommandEvent&) {
-        wxFileDialog dlg(this, wxString::FromUTF8(u8"Ouvrir un m\u00E9dia"), "", "",
-                         wxString::FromUTF8(u8"Tous les m\u00E9dias (*.*)|*.*"), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-        if (dlg.ShowModal() == wxID_OK) OpenLocalPath(dlg.GetPath());
+        wxFileDialog dlg(this, wxString::FromUTF8(u8"Ouvrir un ou plusieurs m\u00E9dias"), "", "",
+                         wxString::FromUTF8(u8"Tous les m\u00E9dias (*.*)|*.*"),
+                         wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
+        if (dlg.ShowModal() == wxID_OK) {
+            wxArrayString paths;
+            dlg.GetPaths(paths);
+            OpenDroppedPaths(paths);
+        }
+    }
+
+    void OnOpenFolder(wxCommandEvent&) {
+        wxDirDialog dlg(this, wxString::FromUTF8(u8"Choisir un dossier de musique ou de vid\u00E9os"),
+                        "", wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+        if (dlg.ShowModal() == wxID_OK) {
+            OpenFolder(dlg.GetPath());
+        }
     }
 
     void OnOpenDisc(wxCommandEvent&) {
@@ -844,7 +1283,7 @@ private:
         std::string uri = (is_dvd ? "dvd:///" : "cdda:///") + d;
         if (!uri.empty() && uri.back() != '/') uri += '/';
 
-        FlushCurrentPlay();
+        FlushCurrentPlay(false);
         ResetMediaVisuals("", is_dvd ? "DVD" : "CD Audio", !is_dvd);
         current_uri_ = uri;
         current_source_ = is_dvd ? "dvd" : "cd";
@@ -858,7 +1297,7 @@ private:
         wxString url = wxGetTextFromUser(wxString::FromUTF8(u8"Entrez l'URL du flux r\u00E9seau (http, rtsp, m3u8...) :"),
                                          wxString::FromUTF8(u8"Ouvrir un flux r\u00E9seau"), "", this);
         if (url.IsEmpty()) return;
-        FlushCurrentPlay();
+        FlushCurrentPlay(false);
         ResetMediaVisuals("", wxString::FromUTF8(u8"Flux r\u00E9seau"), false);
         current_uri_ = std::string(url.ToUTF8().data());
         current_source_ = "stream";
@@ -887,28 +1326,43 @@ private:
     wxBoxSizer* stage_sizer_ = nullptr;
     wxPanel* video_panel_ = nullptr;
     ArtworkPanel* artwork_panel_ = nullptr;
+    wxPanel* playlist_panel_ = nullptr;
+    wxStaticText* playlist_title_ = nullptr;
+    wxListBox* playlist_box_ = nullptr;
     wxPanel* controls_panel_ = nullptr;
-    wxSlider* seek_slider_ = nullptr;
-    wxSlider* vol_slider_ = nullptr;
-    wxStaticText* time_label_ = nullptr;
+
+    SeekBar* seek_bar_ = nullptr;
+    SeekBar* vol_bar_ = nullptr;
+    wxStaticText* pos_label_ = nullptr;
+    wxStaticText* dur_label_ = nullptr;
+    wxStaticText* vol_label_ = nullptr;
+
+    wxButton* btn_play_ = nullptr;
+    wxButton* btn_playlist_ = nullptr;
+    wxButton* btn_shuffle_ = nullptr;
+    wxButton* btn_repeat_ = nullptr;
     wxButton* btn_mute_ = nullptr;
+
     wxMenu* audio_tracks_menu_ = nullptr;
     wxMenu* sub_tracks_menu_ = nullptr;
     std::map<int, int> audio_map_;
     std::map<int, int> sub_map_;
 
     wxTimer timer_;
-    bool is_seeking_ = false;
     bool showing_artwork_ = false;
     bool is_audio_hint_ = false;
     bool tried_folder_art_ = false;
     bool wrapped_dialog_open_ = false;
+    bool playlist_was_shown_ = false;
+    bool last_playing_state_ = false;
     int64_t opened_at_ms_ = 0;
+    int64_t last_known_pos_ms_ = 0;
     int64_t tick_count_ = 0;
     wxString current_local_path_;
     wxString fallback_title_;
     std::string last_artwork_url_;
 
+    Playlist playlist_;
     VlcBackend backend_;
     WrappedDB db_;
     std::string current_uri_;
@@ -916,7 +1370,7 @@ private:
 };
 
 bool MediaDropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& filenames) {
-    if (!filenames.IsEmpty()) owner_->OpenLocalPath(filenames[0]);
+    owner_->OpenDroppedPaths(filenames);
     return true;
 }
 
