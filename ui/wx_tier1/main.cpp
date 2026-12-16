@@ -141,7 +141,8 @@ static wxBitmapBundle MakeMediaIcon(MediaIcon type, const wxColour& fg) {
 class SeekBar : public wxPanel {
 public:
     SeekBar(wxWindow* parent, bool live_drag, const wxSize& size = wxSize(-1, 22))
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, size, wxFULL_REPAINT_ON_RESIZE), live_drag_(live_drag) {
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, size, wxFULL_REPAINT_ON_RESIZE),
+          live_drag_(live_drag) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetMinSize(size);
         SetCursor(wxCursor(wxCURSOR_HAND));
@@ -156,18 +157,30 @@ public:
         Bind(wxEVT_LEFT_UP, &SeekBar::OnLeftUp, this);
         Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) {
             is_dragging_ = false;
-            Refresh();
+            Refresh(false);
         });
     }
 
     void SetOnChange(std::function<void(double)> cb) { on_change_ = std::move(cb); }
+
+    void SetInteractive(bool enabled) {
+        if (interactive_ == enabled) return;
+        interactive_ = enabled;
+        if (!interactive_) {
+            if (is_dragging_ && HasCapture()) ReleaseMouse();
+            is_dragging_ = false;
+            value_ = 0.0;
+        }
+        SetCursor(wxCursor(interactive_ ? wxCURSOR_HAND : wxCURSOR_ARROW));
+        Refresh(false);
+    }
 
     void SetValue(double ratio) {
         if (is_dragging_) return;
         ratio = std::max(0.0, std::min(1.0, ratio));
         if (std::abs(ratio - value_) > 0.0005) {
             value_ = ratio;
-            Refresh();
+            Refresh(false);
         }
     }
 
@@ -182,23 +195,24 @@ private:
         if (w <= 1) return;
         double r = static_cast<double>(x - kPad) / static_cast<double>(w);
         value_ = std::max(0.0, std::min(1.0, r));
-        Refresh();
+        Refresh(false);
         if (notify && on_change_) on_change_(value_);
     }
 
     void OnLeftDown(wxMouseEvent& e) {
+        if (!interactive_) return;
         is_dragging_ = true;
         if (!HasCapture()) CaptureMouse();
         UpdateFromX(e.GetX(), true);
     }
 
     void OnMotion(wxMouseEvent& e) {
-        if (!is_dragging_) return;
+        if (!interactive_ || !is_dragging_) return;
         UpdateFromX(e.GetX(), live_drag_);
     }
 
     void OnLeftUp(wxMouseEvent& e) {
-        if (!is_dragging_) return;
+        if (!interactive_ || !is_dragging_) return;
         is_dragging_ = false;
         if (HasCapture()) ReleaseMouse();
         UpdateFromX(e.GetX(), true);
@@ -220,6 +234,9 @@ private:
         dc.SetBrush(wxBrush(wxColour(185, 190, 200)));
         dc.DrawRoundedRectangle(track_x, track_y, track_w, track_h, 3);
 
+        // Pas de barre bleue ni de curseur tant qu'aucun media ne joue
+        if (!interactive_) return;
+
         // Partie remplie
         int fill_w = static_cast<int>(track_w * value_ + 0.5);
         if (fill_w > 0) {
@@ -227,7 +244,7 @@ private:
             dc.DrawRoundedRectangle(track_x, track_y, fill_w, track_h, 3);
         }
 
-        // Curseur rond
+        // Curseur rond borne dans le cadre
         int r = is_dragging_ ? 7 : 6;
         int knob_x = std::max(r + 1, std::min(sz.x - r - 1, track_x + fill_w));
         int knob_y = sz.y / 2;
@@ -239,6 +256,7 @@ private:
     double value_ = 0.0;
     bool is_dragging_ = false;
     bool live_drag_ = false;
+    bool interactive_ = true;
     std::function<void(double)> on_change_;
 };
 
@@ -844,10 +862,12 @@ private:
         stage_sizer_ = new wxBoxSizer(wxVERTICAL);
         video_panel_ = new wxPanel(this);
         video_panel_->SetBackgroundColour(*wxBLACK);
+        video_panel_->SetMinSize(wxSize(0, 0));
         video_panel_->Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent&) { ToggleFullscreen(); });
 
         artwork_panel_ = new ArtworkPanel(this);
         artwork_panel_->Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent&) { ToggleFullscreen(); });
+        artwork_panel_->SetMinSize(wxSize(0, 0));
         artwork_panel_->Hide();
 
         stage_sizer_->Add(video_panel_, 1, wxEXPAND);
@@ -856,7 +876,7 @@ private:
 
         // Panneau Playlist lateral
         playlist_panel_ = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(280, -1));
-        playlist_panel_->SetMinSize(wxSize(240, -1));
+        playlist_panel_->SetMinSize(wxSize(240, 0));
         auto* pl_sizer = new wxBoxSizer(wxVERTICAL);
 
         auto* pl_head = new wxBoxSizer(wxHORIZONTAL);
@@ -893,6 +913,7 @@ private:
         auto* seek_row = new wxBoxSizer(wxHORIZONTAL);
         pos_label_ = new wxStaticText(controls_panel_, wxID_ANY, "00:00");
         seek_bar_  = new SeekBar(controls_panel_, false, wxSize(-1, 22));
+        seek_bar_->SetInteractive(false);
         dur_label_ = new wxStaticText(controls_panel_, wxID_ANY, "00:00");
         seek_row->Add(pos_label_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 10);
         seek_row->Add(seek_bar_, 1, wxEXPAND | wxLEFT | wxRIGHT, 6);
@@ -937,6 +958,9 @@ private:
         controls_panel_->SetSizer(ctrl_root);
         root->Add(controls_panel_, 0, wxEXPAND);
         SetSizer(root);
+        Layout();
+        wxSize ctrl_min = controls_panel_->GetBestSize();
+        SetMinClientSize(wxSize(ctrl_min.x, ctrl_min.y));
 
         btn_play_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { TogglePlayPause(); });
         btn_prv->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { PlayPrevious(); });
@@ -1106,8 +1130,10 @@ private:
     void StopPlayback() {
         FlushCurrentPlay(false);
         backend_.stop();
+        seek_bar_->SetInteractive(false);
         seek_bar_->SetValue(0.0);
         pos_label_->SetLabel("00:00");
+        dur_label_->SetLabel("00:00");
     }
 
     void ToggleMute() {
@@ -1193,10 +1219,19 @@ private:
         int64_t dur = backend_.get_duration_ms();
         if (pos > 0) last_known_pos_ms_ = pos;
 
+        bool has_active_media = !current_uri_.empty() && dur > 0;
+        seek_bar_->SetInteractive(has_active_media);
+
         if (!seek_bar_->IsDragging()) {
-            pos_label_->SetLabel(format_ms(pos));
-            dur_label_->SetLabel(format_ms(dur));
-            if (dur > 0) seek_bar_->SetValue(static_cast<double>(pos) / static_cast<double>(dur));
+            if (has_active_media) {
+                pos_label_->SetLabel(format_ms(pos));
+                dur_label_->SetLabel(format_ms(dur));
+                seek_bar_->SetValue(static_cast<double>(pos) / static_cast<double>(dur));
+            } else {
+                pos_label_->SetLabel("00:00");
+                dur_label_->SetLabel("00:00");
+                seek_bar_->SetValue(0.0);
+            }
         }
 
         UpdateArtworkAndMode();
