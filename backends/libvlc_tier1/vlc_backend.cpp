@@ -1,5 +1,7 @@
 #include "vlc_backend.h"
 #include <cstdint>
+#include <sstream>
+#include <iomanip>
 
 VlcBackend::~VlcBackend() {
     if (player_) {
@@ -34,7 +36,11 @@ bool VlcBackend::load_media(libvlc_media_t* media) {
     if (!media || !player_) return false;
     if (current_media_) libvlc_media_release(current_media_);
     current_media_ = media;
-    libvlc_media_parse_with_options(current_media_, libvlc_media_parse_local, 1000);
+    // Active l'extraction des tags ET des pochettes locales dans le cache VLC
+    libvlc_media_parse_with_options(
+        current_media_,
+        static_cast<libvlc_media_parse_flag_t>(libvlc_media_parse_local | libvlc_media_fetch_local),
+        2000);
     libvlc_media_player_set_media(player_, current_media_);
     return true;
 }
@@ -50,6 +56,96 @@ bool VlcBackend::open_disc(const std::string& disc_uri) {
 void VlcBackend::play()  { if (player_) libvlc_media_player_play(player_); }
 void VlcBackend::pause() { if (player_) libvlc_media_player_pause(player_); }
 void VlcBackend::stop()  { if (player_) libvlc_media_player_stop(player_); }
+
+void VlcBackend::seek_ms(int64_t position_ms) {
+    if (player_) libvlc_media_player_set_time(player_, static_cast<libvlc_time_t>(position_ms));
+}
+
+void VlcBackend::set_volume(int percent) {
+    if (player_) libvlc_audio_set_volume(player_, percent);
+}
+
+int VlcBackend::get_volume() const {
+    return player_ ? libvlc_audio_get_volume(player_) : 100;
+}
+
+void VlcBackend::set_mute(bool mute) {
+    if (player_) libvlc_audio_set_mute(player_, mute ? 1 : 0);
+}
+
+bool VlcBackend::is_muted() const {
+    return player_ && libvlc_audio_get_mute(player_) > 0;
+}
+
+void VlcBackend::set_rate(float rate) {
+    if (player_) libvlc_media_player_set_rate(player_, rate);
+}
+
+static std::vector<TrackInfo> collect_tracks(libvlc_track_description_t* desc) {
+    std::vector<TrackInfo> list;
+    for (auto* cur = desc; cur != nullptr; cur = cur->p_next) {
+        list.push_back({cur->i_id, cur->psz_name ? cur->psz_name : "Piste"});
+    }
+    if (desc) libvlc_track_description_list_release(desc);
+    return list;
+}
+
+std::vector<TrackInfo> VlcBackend::get_audio_tracks() const {
+    return player_ ? collect_tracks(libvlc_audio_get_track_description(player_)) : std::vector<TrackInfo>{};
+}
+
+void VlcBackend::set_audio_track(int track_id) {
+    if (player_) libvlc_audio_set_track(player_, track_id);
+}
+
+std::vector<TrackInfo> VlcBackend::get_subtitle_tracks() const {
+    return player_ ? collect_tracks(libvlc_video_get_spu_description(player_)) : std::vector<TrackInfo>{};
+}
+
+void VlcBackend::set_subtitle_track(int track_id) {
+    if (player_) libvlc_video_set_spu(player_, track_id);
+}
+
+static std::string path_to_file_uri(const std::string& path) {
+    std::ostringstream out;
+#ifdef _WIN32
+    out << "file:///";
+#else
+    out << "file://";
+#endif
+    for (unsigned char c : path) {
+        if (c == '\\') out << '/';
+        else if (c == ' ' || c == '#' || c == '%' || c == '?')
+            out << '%' << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(c);
+        else out << static_cast<char>(c);
+    }
+    return out.str();
+}
+
+bool VlcBackend::add_subtitle_file(const std::string& path) {
+    if (!player_) return false;
+    std::string uri = path_to_file_uri(path);
+    return libvlc_media_player_add_slave(player_, libvlc_media_slave_type_subtitle, uri.c_str(), true) == 0;
+}
+
+bool VlcBackend::has_video_output() const {
+    return player_ && libvlc_media_player_has_vout(player_) > 0;
+}
+
+bool VlcBackend::has_video_track() const {
+    if (!current_media_) return false;
+    libvlc_media_track_t** tracks = nullptr;
+    unsigned count = libvlc_media_tracks_get(current_media_, &tracks);
+    bool found = false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (tracks[i] && tracks[i]->i_type == libvlc_track_video) {
+            found = true;
+            break;
+        }
+    }
+    if (tracks) libvlc_media_tracks_release(tracks, count);
+    return found;
+}
 
 int64_t VlcBackend::get_position_ms() const {
     return player_ ? static_cast<int64_t>(libvlc_media_player_get_time(player_)) : 0;
@@ -78,6 +174,7 @@ MediaMetadata VlcBackend::get_metadata() const {
     meta.artist = take_meta(current_media_, libvlc_meta_Artist);
     meta.album = take_meta(current_media_, libvlc_meta_Album);
     meta.genre = take_meta(current_media_, libvlc_meta_Genre);
+    meta.artwork_url = take_meta(current_media_, libvlc_meta_ArtworkURL);
     meta.duration_ms = get_duration_ms();
     return meta;
 }

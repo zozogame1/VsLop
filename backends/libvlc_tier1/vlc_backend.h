@@ -17,6 +17,22 @@ public:
     void play() override;
     void pause() override;
     void stop() override;
+    void seek_ms(int64_t position_ms) override;
+
+    void set_volume(int percent) override;
+    int get_volume() const override;
+    void set_mute(bool mute) override;
+    bool is_muted() const override;
+    void set_rate(float rate) override;
+
+    std::vector<TrackInfo> get_audio_tracks() const override;
+    void set_audio_track(int track_id) override;
+    std::vector<TrackInfo> get_subtitle_tracks() const override;
+    void set_subtitle_track(int track_id) override;
+    bool add_subtitle_file(const std::string& path) override;
+
+    bool has_video_output() const override;
+    bool has_video_track() const override;
 
     int64_t get_position_ms() const override;
     int64_t get_duration_ms() const override;
