@@ -31,8 +31,22 @@ public:
     void set_subtitle_track(int track_id) override;
     bool add_subtitle_file(const std::string& path) override;
 
+    bool take_snapshot(const std::string& output_path) override;
+    std::string get_engine_version() const override;
+
+    std::vector<std::string> get_eq_presets() const override;
+    std::vector<float> get_eq_band_frequencies() const override;
+    void set_eq_enabled(bool enabled) override;
+    bool is_eq_enabled() const override;
+    void apply_eq_preset(unsigned int preset_index) override;
+    void set_eq_preamp(float db) override;
+    float get_eq_preamp() const override;
+    void set_eq_band(unsigned int band_index, float db) override;
+    float get_eq_band(unsigned int band_index) const override;
+
     bool has_video_output() const override;
     bool has_video_track() const override;
+    bool is_ended() const override;
 
     int64_t get_position_ms() const override;
     int64_t get_duration_ms() const override;
@@ -41,7 +55,10 @@ public:
 
 private:
     bool load_media(libvlc_media_t* media);
+    void ensure_equalizer();
     libvlc_instance_t* vlc_ = nullptr;
     libvlc_media_player_t* player_ = nullptr;
     libvlc_media_t* current_media_ = nullptr;
+    libvlc_equalizer_t* equalizer_ = nullptr;
+    bool eq_enabled_ = false;
 };

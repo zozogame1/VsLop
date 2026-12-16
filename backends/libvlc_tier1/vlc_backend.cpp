@@ -8,6 +8,7 @@ VlcBackend::~VlcBackend() {
         libvlc_media_player_stop(player_);
         libvlc_media_player_release(player_);
     }
+    if (equalizer_) libvlc_audio_equalizer_release(equalizer_);
     if (current_media_) libvlc_media_release(current_media_);
     if (vlc_) libvlc_release(vlc_);
 }
@@ -36,12 +37,14 @@ bool VlcBackend::load_media(libvlc_media_t* media) {
     if (!media || !player_) return false;
     if (current_media_) libvlc_media_release(current_media_);
     current_media_ = media;
-    // Active l'extraction des tags ET des pochettes locales dans le cache VLC
     libvlc_media_parse_with_options(
         current_media_,
         static_cast<libvlc_media_parse_flag_t>(libvlc_media_parse_local | libvlc_media_fetch_local),
         2000);
     libvlc_media_player_set_media(player_, current_media_);
+    if (eq_enabled_ && equalizer_) {
+        libvlc_media_player_set_equalizer(player_, equalizer_);
+    }
     return true;
 }
 
@@ -128,6 +131,86 @@ bool VlcBackend::add_subtitle_file(const std::string& path) {
     return libvlc_media_player_add_slave(player_, libvlc_media_slave_type_subtitle, uri.c_str(), true) == 0;
 }
 
+bool VlcBackend::take_snapshot(const std::string& output_path) {
+    if (!player_ || !has_video_output()) return false;
+    return libvlc_video_take_snapshot(player_, 0, output_path.c_str(), 0, 0) == 0;
+}
+
+std::string VlcBackend::get_engine_version() const {
+    const char* v = libvlc_get_version();
+    return v ? std::string("libvlc ") + v : "libvlc 3.0";
+}
+
+void VlcBackend::ensure_equalizer() {
+    if (!equalizer_) equalizer_ = libvlc_audio_equalizer_new();
+}
+
+std::vector<std::string> VlcBackend::get_eq_presets() const {
+    std::vector<std::string> res;
+    unsigned int count = libvlc_audio_equalizer_get_preset_count();
+    for (unsigned int i = 0; i < count; ++i) {
+        const char* name = libvlc_audio_equalizer_get_preset_name(i);
+        res.push_back(name ? name : "Preset");
+    }
+    return res;
+}
+
+std::vector<float> VlcBackend::get_eq_band_frequencies() const {
+    std::vector<float> res;
+    unsigned int count = libvlc_audio_equalizer_get_band_count();
+    for (unsigned int i = 0; i < count; ++i) {
+        res.push_back(libvlc_audio_equalizer_get_band_frequency(i));
+    }
+    return res;
+}
+
+void VlcBackend::set_eq_enabled(bool enabled) {
+    eq_enabled_ = enabled;
+    if (!player_) return;
+    if (eq_enabled_) {
+        ensure_equalizer();
+        libvlc_media_player_set_equalizer(player_, equalizer_);
+    } else {
+        libvlc_media_player_set_equalizer(player_, nullptr);
+    }
+}
+
+bool VlcBackend::is_eq_enabled() const {
+    return eq_enabled_;
+}
+
+void VlcBackend::apply_eq_preset(unsigned int preset_index) {
+    libvlc_equalizer_t* eq = libvlc_audio_equalizer_new_from_preset(preset_index);
+    if (!eq) return;
+    if (equalizer_) libvlc_audio_equalizer_release(equalizer_);
+    equalizer_ = eq;
+    if (eq_enabled_ && player_) {
+        libvlc_media_player_set_equalizer(player_, equalizer_);
+    }
+}
+
+void VlcBackend::set_eq_preamp(float db) {
+    ensure_equalizer();
+    if (!equalizer_) return;
+    libvlc_audio_equalizer_set_preamp(equalizer_, db);
+    if (eq_enabled_ && player_) libvlc_media_player_set_equalizer(player_, equalizer_);
+}
+
+float VlcBackend::get_eq_preamp() const {
+    return equalizer_ ? libvlc_audio_equalizer_get_preamp(equalizer_) : 0.0f;
+}
+
+void VlcBackend::set_eq_band(unsigned int band_index, float db) {
+    ensure_equalizer();
+    if (!equalizer_) return;
+    libvlc_audio_equalizer_set_amp_at_index(equalizer_, db, band_index);
+    if (eq_enabled_ && player_) libvlc_media_player_set_equalizer(player_, equalizer_);
+}
+
+float VlcBackend::get_eq_band(unsigned int band_index) const {
+    return equalizer_ ? libvlc_audio_equalizer_get_amp_at_index(equalizer_, band_index) : 0.0f;
+}
+
 bool VlcBackend::has_video_output() const {
     return player_ && libvlc_media_player_has_vout(player_) > 0;
 }
@@ -145,6 +228,10 @@ bool VlcBackend::has_video_track() const {
     }
     if (tracks) libvlc_media_tracks_release(tracks, count);
     return found;
+}
+
+bool VlcBackend::is_ended() const {
+    return player_ && libvlc_media_player_get_state(player_) == libvlc_Ended;
 }
 
 int64_t VlcBackend::get_position_ms() const {

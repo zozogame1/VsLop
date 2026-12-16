@@ -14,6 +14,8 @@
 #include "codec_registry.h"
 #include "wrapped_db.h"
 #include "playlist.h"
+#include "version.h"
+#include "sqlite3.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -42,6 +44,9 @@ enum {
     ID_MUTE,
     ID_LOAD_SUB,
     ID_WRAPPED,
+    ID_SNAPSHOT,
+    ID_EQUALIZER,
+    ID_ABOUT,
     ID_RATE_05,
     ID_RATE_10,
     ID_RATE_125,
@@ -678,6 +683,181 @@ private:
     wxScrolledWindow* scroll_ = nullptr;
 };
 
+class EqualizerDialog : public wxDialog {
+public:
+    EqualizerDialog(wxWindow* parent, IMediaBackend& backend)
+        : wxDialog(parent, wxID_ANY, wxString::FromUTF8(u8"\u00C9galiseur audio"),
+                   wxDefaultPosition, wxSize(660, 320)),
+          backend_(backend) {
+        auto* root = new wxBoxSizer(wxVERTICAL);
+
+        auto* top = new wxBoxSizer(wxHORIZONTAL);
+        enable_cb_ = new wxCheckBox(this, wxID_ANY, wxString::FromUTF8(u8"Activer l'\u00E9galiseur"));
+        enable_cb_->SetValue(backend_.is_eq_enabled());
+        top->Add(enable_cb_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
+
+        top->Add(new wxStaticText(this, wxID_ANY, wxString::FromUTF8(u8"Pr\u00E9r\u00E9glage :")),
+                 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+        preset_choice_ = new wxChoice(this, wxID_ANY);
+        for (const auto& p : backend_.get_eq_presets()) {
+            preset_choice_->Append(wxString::FromUTF8(p.c_str()));
+        }
+        top->Add(preset_choice_, 1, wxALIGN_CENTER_VERTICAL);
+        root->Add(top, 0, wxEXPAND | wxALL, 10);
+
+        auto* bands_row = new wxBoxSizer(wxHORIZONTAL);
+
+        // Preampli
+        auto* pre_col = new wxBoxSizer(wxVERTICAL);
+        pre_col->Add(new wxStaticText(this, wxID_ANY, wxString::FromUTF8(u8"Pr\u00E9amp")), 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 4);
+        preamp_slider_ = new wxSlider(this, wxID_ANY, static_cast<int>(backend_.get_eq_preamp() * 10.0f),
+                                      -200, 200, wxDefaultPosition, wxSize(36, 150), wxSL_VERTICAL | wxSL_INVERSE);
+        pre_col->Add(preamp_slider_, 1, wxALIGN_CENTER_HORIZONTAL);
+        preamp_val_ = new wxStaticText(this, wxID_ANY, wxString::Format("%.1f", backend_.get_eq_preamp()));
+        pre_col->Add(preamp_val_, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, 4);
+        bands_row->Add(pre_col, 0, wxEXPAND | wxLEFT | wxRIGHT, 8);
+        bands_row->Add(new wxStaticLine(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLI_VERTICAL), 0, wxEXPAND | wxRIGHT, 8);
+
+        auto freqs = backend_.get_eq_band_frequencies();
+        for (unsigned int i = 0; i < freqs.size(); ++i) {
+            auto* col = new wxBoxSizer(wxVERTICAL);
+            wxString flbl = (freqs[i] >= 1000.0f)
+                ? wxString::Format("%.0fk", freqs[i] / 1000.0f)
+                : wxString::Format("%.0f", freqs[i]);
+            col->Add(new wxStaticText(this, wxID_ANY, flbl), 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 4);
+
+            float cur_db = backend_.get_eq_band(i);
+            auto* sl = new wxSlider(this, wxID_ANY, static_cast<int>(cur_db * 10.0f),
+                                    -200, 200, wxDefaultPosition, wxSize(32, 150), wxSL_VERTICAL | wxSL_INVERSE);
+            auto* vl = new wxStaticText(this, wxID_ANY, wxString::Format("%.1f", cur_db));
+            col->Add(sl, 1, wxALIGN_CENTER_HORIZONTAL);
+            col->Add(vl, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, 4);
+            bands_row->Add(col, 1, wxEXPAND | wxLEFT | wxRIGHT, 2);
+
+            band_sliders_.push_back(sl);
+            band_labels_.push_back(vl);
+            sl->Bind(wxEVT_SLIDER, [this, i, sl, vl](wxCommandEvent&) {
+                float db = sl->GetValue() / 10.0f;
+                backend_.set_eq_band(i, db);
+                vl->SetLabel(wxString::Format("%.1f", db));
+            });
+        }
+        root->Add(bands_row, 1, wxEXPAND | wxLEFT | wxRIGHT, 8);
+
+        auto* footer = new wxBoxSizer(wxHORIZONTAL);
+        auto* btn_reset = new wxButton(this, wxID_ANY, wxString::FromUTF8(u8"R\u00E9initialiser"));
+        footer->Add(btn_reset, 0, wxALL, 8);
+        footer->AddStretchSpacer();
+        footer->Add(new wxButton(this, wxID_OK, "Fermer"), 0, wxALL, 8);
+        root->Add(footer, 0, wxEXPAND);
+
+        SetSizer(root);
+
+        enable_cb_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+            backend_.set_eq_enabled(enable_cb_->GetValue());
+        });
+        preamp_slider_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
+            float db = preamp_slider_->GetValue() / 10.0f;
+            backend_.set_eq_preamp(db);
+            preamp_val_->SetLabel(wxString::Format("%.1f", db));
+        });
+        preset_choice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+            int sel = preset_choice_->GetSelection();
+            if (sel != wxNOT_FOUND) {
+                backend_.apply_eq_preset(static_cast<unsigned int>(sel));
+                SyncSlidersFromBackend();
+            }
+        });
+        btn_reset->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            backend_.set_eq_preamp(0.0f);
+            for (unsigned int i = 0; i < band_sliders_.size(); ++i) backend_.set_eq_band(i, 0.0f);
+            SyncSlidersFromBackend();
+        });
+
+        CentreOnParent();
+    }
+
+private:
+    void SyncSlidersFromBackend() {
+        float pre = backend_.get_eq_preamp();
+        preamp_slider_->SetValue(static_cast<int>(pre * 10.0f));
+        preamp_val_->SetLabel(wxString::Format("%.1f", pre));
+        for (unsigned int i = 0; i < band_sliders_.size(); ++i) {
+            float db = backend_.get_eq_band(i);
+            band_sliders_[i]->SetValue(static_cast<int>(db * 10.0f));
+            band_labels_[i]->SetLabel(wxString::Format("%.1f", db));
+        }
+    }
+
+    IMediaBackend& backend_;
+    wxCheckBox* enable_cb_ = nullptr;
+    wxChoice* preset_choice_ = nullptr;
+    wxSlider* preamp_slider_ = nullptr;
+    wxStaticText* preamp_val_ = nullptr;
+    std::vector<wxSlider*> band_sliders_;
+    std::vector<wxStaticText*> band_labels_;
+};
+
+class AboutDialog : public wxDialog {
+public:
+    AboutDialog(wxWindow* parent, const std::string& engine_version)
+        : wxDialog(parent, wxID_ANY, wxString::FromUTF8(u8"\u00C0 propos de VsLop"),
+                   wxDefaultPosition, wxSize(460, 340)) {
+        auto* root = new wxBoxSizer(wxVERTICAL);
+
+        auto* title = new wxStaticText(this, wxID_ANY, "VsLop");
+        wxFont tf = title->GetFont();
+        tf.SetPointSize(18);
+        tf.SetWeight(wxFONTWEIGHT_BOLD);
+        title->SetFont(tf);
+        root->Add(title, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, 16);
+
+        wxString ver_line = wxString::Format("Build %s (%s)", VSLOP_VERSION_STRING, VSLOP_STAGE_NAME);
+        auto* ver_lbl = new wxStaticText(this, wxID_ANY, ver_line);
+        wxFont vf = ver_lbl->GetFont();
+        vf.SetPointSize(11);
+        vf.SetWeight(wxFONTWEIGHT_BOLD);
+        ver_lbl->SetFont(vf);
+        root->Add(ver_lbl, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, 4);
+
+        auto* desc = new wxStaticText(
+            this, wxID_ANY,
+            wxString::FromUTF8(u8"Lecteur multim\u00E9dia multi-OS & r\u00E9tro avec Wrapped local"),
+            wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER_HORIZONTAL);
+        root->Add(desc, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP | wxBOTTOM, 8);
+        root->Add(new wxStaticLine(this), 0, wxEXPAND | wxLEFT | wxRIGHT, 16);
+
+        const char* arch = (sizeof(void*) == 8) ? "64-bit" : "32-bit";
+        wxString details = wxString::Format(
+            wxString::FromUTF8(
+                u8"Version : %s  (Majeure %d \u2022 Phase %d \u2022 R\u00E9vision %d)\n"
+                u8"Compatibilit\u00E9 : Tier %d (%s %s)\n"
+                u8"Compil\u00E9 le : %s \u00E0 %s\n"
+                u8"Moteur : %s\n"
+                u8"Interface : wxWidgets %d.%d.%d\n"
+                u8"Base Wrapped : SQLite %s"),
+            VSLOP_VERSION_STRING, VSLOP_MAJOR, VSLOP_PHASE, VSLOP_REVISION,
+            VSLOP_TIER, current_os_name().c_str(), arch,
+            __DATE__, __TIME__,
+            engine_version.c_str(),
+            wxMAJOR_VERSION, wxMINOR_VERSION, wxRELEASE_NUMBER,
+            SQLITE_VERSION);
+
+        root->Add(new wxStaticText(this, wxID_ANY, details), 1, wxEXPAND | wxALL, 16);
+
+        auto* footer = new wxBoxSizer(wxHORIZONTAL);
+        auto* btn_gh = new wxButton(this, wxID_ANY, wxString::FromUTF8(u8"D\u00E9p\u00F4t GitHub"));
+        footer->Add(btn_gh, 0, wxALL, 8);
+        footer->AddStretchSpacer();
+        footer->Add(new wxButton(this, wxID_OK, "Fermer"), 0, wxALL, 8);
+        root->Add(footer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+        SetSizer(root);
+        btn_gh->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { wxLaunchDefaultBrowser(VSLOP_REPO_URL); });
+        CentreOnParent();
+    }
+};
+
 class VsLopFrame;
 
 class MediaDropTarget : public wxFileDropTarget {
@@ -691,7 +871,7 @@ private:
 class VsLopFrame : public wxFrame {
 public:
     VsLopFrame()
-        : wxFrame(nullptr, wxID_ANY, wxString::FromUTF8(u8"VsLop \u2014 Tier 1"),
+        : wxFrame(nullptr, wxID_ANY, wxString::FromUTF8(u8"VsLop " VSLOP_VERSION_STRING u8" \u2014 Tier 1"),
                   wxDefaultPosition, wxSize(1040, 660)),
           timer_(this, ID_TIMER) {
         db_.open("vslop_wrapped.db");
@@ -811,11 +991,20 @@ private:
 
         auto* m_video = new wxMenu();
         m_video->Append(ID_FULLSCREEN, wxString::FromUTF8(u8"Plein \u00E9cran\tF11"));
+        m_video->Append(ID_SNAPSHOT, wxString::FromUTF8(u8"Prendre une capture d'\u00E9cran\tShift+S"));
         mbar->Append(m_video, wxString::FromUTF8(u8"Vid\u00E9o"));
 
         auto* m_wrapped = new wxMenu();
         m_wrapped->Append(ID_WRAPPED, wxString::FromUTF8(u8"Ouvrir VsLop Wrapped (et r\u00E9glages)..."));
         mbar->Append(m_wrapped, "Wrapped");
+
+        auto* m_tools = new wxMenu();
+        m_tools->Append(ID_EQUALIZER, wxString::FromUTF8(u8"\u00C9galiseur audio...\tCtrl+E"));
+        mbar->Append(m_tools, "Outils");
+
+        auto* m_help = new wxMenu();
+        m_help->Append(ID_ABOUT, wxString::FromUTF8(u8"\u00C0 propos de VsLop..."));
+        mbar->Append(m_help, "Aide");
 
         SetMenuBar(mbar);
 
@@ -835,6 +1024,9 @@ private:
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { ToggleMute(); }, ID_MUTE);
         Bind(wxEVT_MENU, &VsLopFrame::OnLoadSub, this, ID_LOAD_SUB);
         Bind(wxEVT_MENU, &VsLopFrame::OnShowWrapped, this, ID_WRAPPED);
+        Bind(wxEVT_MENU, &VsLopFrame::OnSnapshot, this, ID_SNAPSHOT);
+        Bind(wxEVT_MENU, &VsLopFrame::OnShowEqualizer, this, ID_EQUALIZER);
+        Bind(wxEVT_MENU, &VsLopFrame::OnShowAbout, this, ID_ABOUT);
 
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { backend_.set_rate(0.5f); }, ID_RATE_05);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { backend_.set_rate(1.0f); }, ID_RATE_10);
@@ -1356,6 +1548,39 @@ private:
         wrapped_dialog_open_ = true;
         ShowWrappedDialog(false);
         wrapped_dialog_open_ = false;
+    }
+
+    void OnSnapshot(wxCommandEvent&) {
+        if (!backend_.has_video_output()) {
+            wxMessageBox(wxString::FromUTF8(u8"Aucune vid\u00E9o en cours de lecture."),
+                         "Capture", wxOK | wxICON_INFORMATION, this);
+            return;
+        }
+        wxString dir = wxStandardPaths::Get().GetUserDir(wxStandardPaths::Dir_Pictures);
+        if (dir.IsEmpty() || !wxDirExists(dir)) {
+            dir = wxFileName(wxStandardPaths::Get().GetExecutablePath()).GetPath();
+        }
+        std::time_t now = std::time(nullptr);
+        char ts[32];
+        std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", std::localtime(&now));
+        wxFileName out_fn(dir, wxString::Format("VsLop_%s.png", ts));
+        if (backend_.take_snapshot(std::string(out_fn.GetFullPath().ToUTF8().data()))) {
+            wxMessageBox(wxString::FromUTF8(u8"Capture enregistr\u00E9e :\n") + out_fn.GetFullPath(),
+                         "Capture", wxOK | wxICON_INFORMATION, this);
+        } else {
+            wxMessageBox(wxString::FromUTF8(u8"Impossible d'enregistrer la capture."),
+                         "Capture", wxOK | wxICON_ERROR, this);
+        }
+    }
+
+    void OnShowEqualizer(wxCommandEvent&) {
+        EqualizerDialog dlg(this, backend_);
+        dlg.ShowModal();
+    }
+
+    void OnShowAbout(wxCommandEvent&) {
+        AboutDialog dlg(this, backend_.get_engine_version());
+        dlg.ShowModal();
     }
 
     wxBoxSizer* stage_sizer_ = nullptr;

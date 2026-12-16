@@ -41,8 +41,22 @@ public:
     virtual void set_subtitle_track(int track_id) = 0;
     virtual bool add_subtitle_file(const std::string& path) = 0;
 
+    virtual bool take_snapshot(const std::string& output_path) = 0;
+    virtual std::string get_engine_version() const = 0;
+
+    virtual std::vector<std::string> get_eq_presets() const = 0;
+    virtual std::vector<float> get_eq_band_frequencies() const = 0;
+    virtual void set_eq_enabled(bool enabled) = 0;
+    virtual bool is_eq_enabled() const = 0;
+    virtual void apply_eq_preset(unsigned int preset_index) = 0;
+    virtual void set_eq_preamp(float db) = 0;
+    virtual float get_eq_preamp() const = 0;
+    virtual void set_eq_band(unsigned int band_index, float db) = 0;
+    virtual float get_eq_band(unsigned int band_index) const = 0;
+
     virtual bool has_video_output() const = 0;
     virtual bool has_video_track() const = 0;
+    virtual bool is_ended() const = 0;
 
     virtual int64_t get_position_ms() const = 0;
     virtual int64_t get_duration_ms() const = 0;
