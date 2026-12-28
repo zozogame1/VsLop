@@ -27,8 +27,7 @@ jobs:
       - name: Compile portable Linux binary
         run: |
           docker run --rm -v "$PWD":/src vslop-linux-compat bash -c '
-            cmake -B build-linux-compat -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,--as-needed" &&
+            cmake -B build-linux-compat -DCMAKE_BUILD_TYPE=Release |              -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,--as-needed" &&
             cmake --build build-linux-compat -j$(nproc)
           '
 
@@ -132,7 +131,7 @@ jobs:
           7z x C:/wx.zip -oC:/wx-src -y | Out-Null
           cmake -S C:/wx-src -B C:/wx-build -G "Visual Studio 17 2022" -A Win32 `
             -DwxBUILD_SHARED=OFF `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>" `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY='MultiThreaded$<$<CONFIG:Debug>:Debug>' `
             -DwxUSE_WEBVIEW=OFF -DwxUSE_OPENGL=OFF -DwxUSE_MEDIACTRL=OFF `
             -DwxUSE_AUI=OFF -DwxUSE_RICHTEXT=OFF -DwxUSE_STC=OFF `
             -DwxUSE_HTML=OFF -DwxUSE_XRC=OFF -DwxUSE_RIBBON=OFF -DwxUSE_PROPGRID=OFF `
