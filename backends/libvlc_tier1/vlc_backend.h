@@ -1,10 +1,16 @@
 #pragma once
 #ifdef _MSC_VER
 #include <BaseTsd.h>
-typedef SSIZE_T ssize_t;
 #endif
 #include "backend_interface.h"
-#include <vlc/vlc.h>
+#if defined(_MSC_VER) && !defined(_WIN64)
+#  include <BaseTsd.h>
+#  define ssize_t vlc_msvc_ssize_t
+#  include <vlc/vlc.h>
+#  undef ssize_t
+#else
+#  include <vlc/vlc.h>
+#endif
 
 class VlcBackend : public IMediaBackend {
 public:
