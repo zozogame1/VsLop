@@ -70,7 +70,6 @@ jobs:
             -DwxBUILD_SHARED=OFF `
             -DwxUSE_WEBVIEW=OFF -DwxUSE_OPENGL=OFF -DwxUSE_MEDIACTRL=OFF `
             -DwxUSE_AUI=OFF -DwxUSE_RICHTEXT=OFF -DwxUSE_STC=OFF `
-            -DwxUSE_HTML=OFF -DwxUSE_XRC=OFF -DwxUSE_RIBBON=OFF -DwxUSE_PROPGRID=OFF `
             -DCMAKE_INSTALL_PREFIX=C:/wx-install-x64
           cmake --build C:/wx-build --config Release -j
           cmake --install C:/wx-build --config Release
@@ -134,7 +133,6 @@ jobs:
             -DCMAKE_MSVC_RUNTIME_LIBRARY='MultiThreaded$<$<CONFIG:Debug>:Debug>' `
             -DwxUSE_WEBVIEW=OFF -DwxUSE_OPENGL=OFF -DwxUSE_MEDIACTRL=OFF `
             -DwxUSE_AUI=OFF -DwxUSE_RICHTEXT=OFF -DwxUSE_STC=OFF `
-            -DwxUSE_HTML=OFF -DwxUSE_XRC=OFF -DwxUSE_RIBBON=OFF -DwxUSE_PROPGRID=OFF `
             -DCMAKE_INSTALL_PREFIX=C:/wx-install-x86-mt
           cmake --build C:/wx-build --config Release -j
           cmake --install C:/wx-build --config Release
