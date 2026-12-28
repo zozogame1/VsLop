@@ -21,3 +21,4 @@ third_party/vlc_runtime_x86/
 
 build-linux/
 build-linux-compat/
+dist/
