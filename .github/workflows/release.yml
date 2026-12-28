@@ -27,7 +27,7 @@ jobs:
       - name: Compile portable Linux binary
         run: |
           docker run --rm -v "$PWD":/src vslop-linux-compat bash -c '
-            cmake -B build-linux-compat -DCMAKE_BUILD_TYPE=Release |              -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,--as-needed" &&
+            cmake -B build-linux-compat -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,--as-needed" &&
             cmake --build build-linux-compat -j$(nproc)
           '
 
@@ -147,17 +147,27 @@ jobs:
           New-Item -ItemType Directory -Force -Path third_party/vlc_sdk_x86 | Out-Null
           Copy-Item "$vlcDir/sdk/*" third_party/vlc_sdk_x86 -Recurse -Force
 
-          $yyRel = Invoke-RestMethod -Uri "https://api.github.com/repos/Chuyu-Team/YY-Thunks/releases/latest"
-          $yyAsset = $yyRel.assets | Where-Object { $_.name -like "*-Binary.zip" } | Select-Object -First 1
-          Invoke-WebRequest -Uri $yyAsset.browser_download_url -OutFile C:/yy_thunks.zip
+          $headers = @{ Authorization = "Bearer ${{ secrets.GITHUB_TOKEN }}"; "User-Agent" = "VsLop-CI" }
+          $yyRel = Invoke-RestMethod -Uri "https://api.github.com/repos/Chuyu-Team/YY-Thunks/releases/latest" -Headers $headers
+          $yyAsset = $yyRel.assets | Where-Object { $_.name -match "(?i)(binary|objs).*\.(zip|7z)$" } | Select-Object -First 1
+          if (-not $yyAsset) {
+            $yyAsset = $yyRel.assets | Where-Object { $_.name -match "(?i)\.(zip|7z)$" } | Select-Object -First 1
+          }
+          Write-Host "Downloading YY-Thunks: $($yyAsset.name)"
+          Invoke-WebRequest -Uri $yyAsset.browser_download_url -OutFile C:/yy_thunks_pkg
           New-Item -ItemType Directory -Force -Path third_party/yy_thunks | Out-Null
-          7z x C:/yy_thunks.zip -othird_party/yy_thunks -y | Out-Null
+          7z x C:/yy_thunks_pkg -othird_party/yy_thunks -y | Out-Null
 
       - name: Build VsLop (WinXP 32-bit)
         shell: pwsh
         run: |
+          $yyObj = Get-ChildItem -Path third_party/yy_thunks -Recurse -Filter "YY_Thunks_for_WinXP.obj" |
+            Where-Object { $_.FullName -match "[\\/]x86[\\/]" } | Select-Object -First 1
+          if (-not $yyObj) { throw "YY_Thunks_for_WinXP.obj (x86) not found after extraction!" }
+          Write-Host "Using YY-Thunks obj: $($yyObj.FullName)"
           cmake -B build-winxp -A Win32 `
             -DVSLOP_WINXP=ON `
+            -DYY_THUNKS_OBJ="$($yyObj.FullName)" `
             -DCMAKE_PREFIX_PATH=C:/wx-install-x86-mt
           cmake --build build-winxp --config Release -j
 
