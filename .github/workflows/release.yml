@@ -66,7 +66,7 @@ jobs:
           $url = "https://github.com/wxWidgets/wxWidgets/releases/download/v$env:WX_VERSION/wxWidgets-$env:WX_VERSION.zip"
           Invoke-WebRequest -Uri $url -OutFile C:/wx.zip
           7z x C:/wx.zip -oC:/wx-src -y | Out-Null
-          cmake -S C:/wx-src -B C:/wx-build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S C:/wx-src -B C:/wx-build -A x64 `
             -DwxBUILD_SHARED=OFF `
             -DwxUSE_WEBVIEW=OFF -DwxUSE_OPENGL=OFF -DwxUSE_MEDIACTRL=OFF `
             -DwxUSE_AUI=OFF -DwxUSE_RICHTEXT=OFF -DwxUSE_STC=OFF `
@@ -88,7 +88,7 @@ jobs:
       - name: Build VsLop (Win64)
         shell: pwsh
         run: |
-          cmake -B build-win64 -G "Visual Studio 17 2022" -A x64 `
+          cmake -B build-win64 -A x64 `
             -DCMAKE_PREFIX_PATH=C:/wx-install-x64
           cmake --build build-win64 --config Release -j
 
@@ -129,7 +129,7 @@ jobs:
           $url = "https://github.com/wxWidgets/wxWidgets/releases/download/v$env:WX_VERSION/wxWidgets-$env:WX_VERSION.zip"
           Invoke-WebRequest -Uri $url -OutFile C:/wx.zip
           7z x C:/wx.zip -oC:/wx-src -y | Out-Null
-          cmake -S C:/wx-src -B C:/wx-build -G "Visual Studio 17 2022" -A Win32 `
+          cmake -S C:/wx-src -B C:/wx-build -A Win32 `
             -DwxBUILD_SHARED=OFF `
             -DCMAKE_MSVC_RUNTIME_LIBRARY='MultiThreaded$<$<CONFIG:Debug>:Debug>' `
             -DwxUSE_WEBVIEW=OFF -DwxUSE_OPENGL=OFF -DwxUSE_MEDIACTRL=OFF `
@@ -158,7 +158,7 @@ jobs:
       - name: Build VsLop (WinXP 32-bit)
         shell: pwsh
         run: |
-          cmake -B build-winxp -G "Visual Studio 17 2022" -A Win32 `
+          cmake -B build-winxp -A Win32 `
             -DVSLOP_WINXP=ON `
             -DCMAKE_PREFIX_PATH=C:/wx-install-x86-mt
           cmake --build build-winxp --config Release -j
