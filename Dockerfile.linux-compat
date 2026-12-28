@@ -1,0 +1,31 @@
+FROM ubuntu:20.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake pkg-config ca-certificates curl bzip2 \
+    libgtk-3-dev libvlc-dev libjpeg-dev libpng-dev libtiff-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fSL https://github.com/wxWidgets/wxWidgets/releases/download/v3.2.12/wxWidgets-3.2.12.tar.bz2 -o /tmp/wx.tar.bz2 \
+    && tar -xjf /tmp/wx.tar.bz2 -C /tmp \
+    && cmake -S /tmp/wxWidgets-3.2.12 -B /tmp/wx-build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DwxBUILD_SHARED=OFF \
+        -DwxUSE_LIBJPEG=builtin \
+        -DwxUSE_LIBPNG=builtin \
+        -DwxUSE_LIBTIFF=builtin \
+        -DwxUSE_ZLIB=builtin \
+        -DwxUSE_REGEX=builtin \
+        -DwxUSE_EXPAT=builtin \
+        -DwxUSE_WEBVIEW=OFF \
+        -DwxUSE_OPENGL=OFF \
+        -DwxUSE_MEDIACTRL=OFF \
+        -DwxUSE_AUI=OFF \
+        -DwxUSE_RICHTEXT=OFF \
+        -DwxUSE_STC=OFF \
+    && cmake --build /tmp/wx-build -j$(nproc) \
+    && cmake --install /tmp/wx-build \
+    && rm -rf /tmp/wx*
+
+WORKDIR /src
