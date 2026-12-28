@@ -87,7 +87,10 @@ void VlcBackend::set_rate(float rate) {
 static std::vector<TrackInfo> collect_tracks(libvlc_track_description_t* desc) {
     std::vector<TrackInfo> list;
     for (auto* cur = desc; cur != nullptr; cur = cur->p_next) {
-        list.push_back({cur->i_id, cur->psz_name ? cur->psz_name : "Piste"});
+        TrackInfo info;
+        info.id = cur->i_id;
+        info.name = cur->psz_name ? cur->psz_name : "Piste";
+        list.push_back(info);
     }
     if (desc) libvlc_track_description_list_release(desc);
     return list;

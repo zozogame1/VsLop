@@ -2,6 +2,7 @@
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #endif
 #include <wx/wx.h>
+#include <wx/settings.h>
 #include <wx/filename.h>
 #include <wx/dir.h>
 #include <wx/dnd.h>
@@ -24,6 +25,7 @@
 #include "sqlite3.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -33,6 +35,7 @@
 #ifdef __WXGTK__
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
+#undef None
 #endif
 
 enum {
@@ -106,6 +109,41 @@ static const char* GetFallbackSvg(const std::string& name) {
     return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2b303a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polygon points='3,9 7,9 12,5 12,19 7,15 3,15' fill='#2b303a'/><path d='M15.5,8.5a5,5 0 0 1 0,7'/><path d='M18.5,5.5a9,9 0 0 1 0,13'/></svg>";
 }
 
+
+static wxBitmap TintIconForTheme(const wxBitmap& bmp) {
+    if (!bmp.IsOk()) return bmp;
+    const wxColour bg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
+    const double bg_lum = (0.299 * bg.Red() + 0.587 * bg.Green() + 0.114 * bg.Blue()) / 255.0;
+    if (bg_lum >= 0.5) return bmp;
+
+    const wxColour fg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+    wxImage img = bmp.ConvertToImage();
+    unsigned char* rgb = img.GetData();
+    if (!rgb) return bmp;
+
+    const int count = img.GetWidth() * img.GetHeight();
+    for (int i = 0; i < count; ++i) {
+        const unsigned char r = rgb[i * 3 + 0];
+        const unsigned char g = rgb[i * 3 + 1];
+        const unsigned char b = rgb[i * 3 + 2];
+        const int max_c = std::max(r, std::max(g, b));
+        const int min_c = std::min(r, std::min(g, b));
+        if ((max_c - min_c) < 20 && max_c < 140) {
+            rgb[i * 3 + 0] = fg.Red();
+            rgb[i * 3 + 1] = fg.Green();
+            rgb[i * 3 + 2] = fg.Blue();
+        }
+    }
+    return wxBitmap(img);
+}
+
+static wxBitmapBundle TintIconForTheme(const wxBitmapBundle& bundle) {
+    if (!bundle.IsOk()) return bundle;
+    wxSize sz = bundle.GetDefaultSize();
+    if (sz.x <= 0 || sz.y <= 0) sz = wxSize(16, 16);
+    return wxBitmapBundle::FromBitmap(TintIconForTheme(bundle.GetBitmap(sz)));
+}
+
 static wxBitmapBundle LoadMediaIcon(const std::string& name) {
     static const wxSize kIconSize(16, 16);
     wxString dir = GetIconsDir();
@@ -114,7 +152,7 @@ static wxBitmapBundle LoadMediaIcon(const std::string& name) {
     if (svg_fn.FileExists()) {
         wxLogNull no_log;
         wxBitmapBundle bundle = wxBitmapBundle::FromSVGFile(svg_fn.GetFullPath(), kIconSize);
-        if (bundle.IsOk()) return bundle;
+        if (bundle.IsOk()) return TintIconForTheme(bundle);
     }
 
     wxFileName png_fn(dir, wxString::FromUTF8((name + ".png").c_str()));
@@ -125,11 +163,11 @@ static wxBitmapBundle LoadMediaIcon(const std::string& name) {
             if (img.GetWidth() != kIconSize.x || img.GetHeight() != kIconSize.y) {
                 img.Rescale(kIconSize.x, kIconSize.y, wxIMAGE_QUALITY_HIGH);
             }
-            return wxBitmapBundle::FromBitmap(wxBitmap(img));
+            return TintIconForTheme(wxBitmapBundle::FromBitmap(wxBitmap(img)));
         }
     }
 
-    return wxBitmapBundle::FromSVG(GetFallbackSvg(name), kIconSize);
+    return TintIconForTheme(wxBitmapBundle::FromSVG(GetFallbackSvg(name), kIconSize));
 }
 
 static wxBitmapBundle MakeMediaIcon(MediaIcon type, const wxColour& fg) {
@@ -1634,8 +1672,18 @@ private:
         btn_mute_->SetBitmap(MakeMediaIcon(next ? MediaIcon::Mute : MediaIcon::Volume, wxColour(38, 42, 50)));
     }
 
+    void SetFullscreenCursorHidden(bool hidden) {
+        if (fs_cursor_hidden_ == hidden) return;
+        fs_cursor_hidden_ = hidden;
+        const wxCursor cur = hidden ? wxCursor(wxCURSOR_BLANK) : wxNullCursor;
+        SetCursor(cur);
+        if (video_panel_) video_panel_->SetCursor(cur);
+        if (artwork_panel_) artwork_panel_->SetCursor(cur);
+    }
+
     void WakeFullscreenHud() {
         last_activity_ms_ = wxGetLocalTimeMillis().GetValue();
+        SetFullscreenCursorHidden(false);
         if (!IsFullScreen() || !fs_hud_frame_) return;
 
         wxRect r = GetScreenRect();
@@ -1686,7 +1734,10 @@ private:
         if (idle_ms >= 1000 && hud_alpha_ > 0) {
             hud_alpha_ = std::max(0, hud_alpha_ - 28);
             fs_hud_frame_->SetTransparent(static_cast<wxByte>(hud_alpha_));
-            if (hud_alpha_ == 0) fs_hud_frame_->Hide();
+            if (hud_alpha_ == 0) {
+                fs_hud_frame_->Hide();
+                SetFullscreenCursorHidden(true);
+            }
         }
     }
 
@@ -1717,6 +1768,7 @@ private:
             hud_timer_.Start(30);
         } else {
             hud_timer_.Stop();
+            SetFullscreenCursorHidden(false);
             if (fs_hud_frame_) {
                 fs_hud_frame_->Hide();
                 fs_hud_frame_->GetSizer()->Detach(controls_panel_);
@@ -2081,6 +2133,7 @@ private:
     wxBoxSizer* root_sizer_ = nullptr;
     wxBoxSizer* stage_sizer_ = nullptr;
     wxFrame* fs_hud_frame_ = nullptr;
+    bool fs_cursor_hidden_ = false;
     wxPanel* video_panel_ = nullptr;
     ArtworkPanel* artwork_panel_ = nullptr;
     wxPanel* sidebar_panel_ = nullptr;
@@ -2152,4 +2205,13 @@ public:
     }
 };
 
+#ifdef __WXGTK__
+wxIMPLEMENT_APP_NO_MAIN(VsLopApp);
+
+int main(int argc, char** argv) {
+    setenv("GDK_BACKEND", "x11", 0);
+    return wxEntry(argc, argv);
+}
+#else
 wxIMPLEMENT_APP(VsLopApp);
+#endif
